@@ -24,6 +24,8 @@
 #define IDC_CFG_PROVIDER               1019
 
 #define IDI_AICHAT_ICON                2001
+#define IDI_AICHAT_ICON_DARK           2002
+#define IDB_AICHAT_TOOLBAR             2003
 
 #define ID_PLUGIN_TOGGLE_CHAT          40001
 #define ID_PLUGIN_CONFIGURE            40002

@@ -2,6 +2,8 @@
 
 AI Chat plugin for **Notepad++** — chat with OpenAI-compatible LLMs directly inside the editor.
 
+**Version 1.1.0** adds a toolbar button to open or close the chat panel in both light and dark mode. The default shortcut is **Ctrl+Shift+F12**.
+
 ![screenshot](https://img.shields.io/badge/platform-Windows-blue)
 ![C++17](https://img.shields.io/badge/C++-17-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -19,15 +21,13 @@ AI Chat plugin for **Notepad++** — chat with OpenAI-compatible LLMs directly i
 
 ## Installation
 
-1. Close Notepad++.
-2. Download `NppAIChat.zip` from [Releases](https://github.com/isaacjuan/NppAIChat/releases).
-3. Extract into `%PROGRAMFILES%\Notepad++\plugins\` — the result should be:
+1. Get the x64 DLL by following [Building from Source](#building-from-source).
+2. Close Notepad++.
+3. Copy the DLL into the `plugins\NppAIChat` folder of your Notepad++ installation:
    ```
    Notepad++\plugins\NppAIChat\NppAIChat.dll
    ```
-4. Restart Notepad++. The chat panel appears under **Plugins → AI Chat → Toggle Chat**.
-
-Alternatively, install via **Plugins Admin** inside Notepad++ (search "AI Chat").
+4. Restart Notepad++. Click the chat bubble in the toolbar or choose **Plugins → NppAIChat → Toggle AI Chat Panel**.
 
 ## Configuration
 
@@ -101,7 +101,7 @@ Anthropic's API is **not** OpenAI-compatible by default. Use a proxy like [openr
 |---|---|
 | Send message | Press **Enter** in the input box or click **Send** |
 | Insert a line break | Press **Shift+Enter** in the input box |
-| Toggle the chat panel | Press **Ctrl+Shift+F12** by default or choose **Toggle AI Chat Panel** from the plugin menu |
+| Toggle the chat panel | Click the chat bubble in the Notepad++ toolbar, press **Ctrl+Shift+F12** by default, or choose **Toggle AI Chat Panel** from the plugin menu |
 | Change the chat panel shortcut | Choose **Configure Toggle Shortcut...** from the plugin menu. In **Plugin commands**, select **Toggle AI Chat Panel** and click **Modify** |
 | Send code selection | Select text in the editor, then **Plugins → AI Chat → Send Selection** |
 | Insert response | Click **Insert ▼** — pastes the last AI reply at the cursor |
@@ -125,13 +125,14 @@ The selected code is sent to the API but **not shown** in the chat window — on
 Requires Visual Studio 2022 (any edition) with C++ desktop workload.
 
 ```
-git clone https://github.com/isaacjuan/NppAIChat.git
+git clone https://github.com/jamesliu69/NppAIChat.git
 cd NppAIChat
 ```
 
 Open `NppAIChat.sln`, set configuration to **Release x64**, and build.
 
 The plugin DLL is output to `build\x64\Release\NppAIChat.dll`.
+To verify the version, open the DLL's **Properties → Details** and check **File version**.
 
 ## Contributing
 

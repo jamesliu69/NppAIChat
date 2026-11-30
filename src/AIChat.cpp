@@ -186,6 +186,26 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notifyCode)
 {
     switch (notifyCode->nmhdr.code)
     {
+    case NPPN_TBMODIFICATION:
+    {
+        static bool registered = false;
+        if (registered)
+            break;
+
+        toolbarIconsWithDarkMode icons{
+            static_cast<HBITMAP>(LoadImageW(g_hInst, MAKEINTRESOURCEW(IDB_AICHAT_TOOLBAR),
+                IMAGE_BITMAP, 0, 0, LR_SHARED | LR_LOADMAP3DCOLORS | LR_LOADTRANSPARENT)),
+            LoadIconW(g_hInst, MAKEINTRESOURCEW(IDI_AICHAT_ICON)),
+            LoadIconW(g_hInst, MAKEINTRESOURCEW(IDI_AICHAT_ICON_DARK))
+        };
+        if (icons.hToolbarBmp && icons.hToolbarIcon && icons.hToolbarIconDarkMode)
+        {
+            registered = SendMessage(nppData._nppHandle, NPPM_ADDTOOLBARICON_FORDARKMODE,
+                funcItems[0]._cmdID, reinterpret_cast<LPARAM>(&icons)) != FALSE;
+        }
+        break;
+    }
+
     case NPPN_READY:
     {
         DockedWidgetData dwd;
