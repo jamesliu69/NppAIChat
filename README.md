@@ -13,6 +13,7 @@ AI Chat plugin for **Notepad++** — chat with OpenAI-compatible LLMs directly i
 - **Dockable chat panel** — toggle via toolbar or menu
 - **Streaming responses** — see the AI reply as it's generated
 - **Code context** — auto-sends selected editor text as context
+- **Image input** — select PNG or JPEG files with **Add Image**, or paste an image or screenshot directly into the message box. Each message supports up to three images, up to 10 MB each. **Remove** clears the attachments. Requires an endpoint and model that support image inputs through Chat Completions.
 - **Insert response** — paste the last AI reply at the cursor
 - **System prompt** — customizable behaviour (language, style, etc.)
 - **Rounded bubbles** — Claude-inspired chat UI with dark/light mode

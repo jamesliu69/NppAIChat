@@ -11,6 +11,7 @@
 #define IDC_CHAT_CLEAR                 1004
 #define IDC_CHAT_INSERT                1005
 #define IDC_STATUS_TEXT                1006
+#define IDC_CHAT_IMAGE                 1007
 
 #define IDC_CFG_ENDPOINT               1010
 #define IDC_CFG_MODEL                  1011

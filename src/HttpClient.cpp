@@ -80,7 +80,7 @@ std::string HttpClient::BuildRequestBody(const std::vector<ChatMessage>& message
         if (i > 0) body << ",";
         body << "{";
         body << "\"role\":\"" << messages[i].role << "\",";
-        body << "\"content\":\"";
+        body << "\"content\":";
 
         std::string escaped;
         for (char c : messages[i].content)
@@ -95,7 +95,24 @@ std::string HttpClient::BuildRequestBody(const std::vector<ChatMessage>& message
             default: escaped += c;
             }
         }
-        body << escaped << "\"";
+        if (!messages[i].imageDataUrls.empty())
+        {
+            body << "[";
+            if (!escaped.empty())
+                body << "{\"type\":\"text\",\"text\":\"" << escaped << "\"},";
+            for (size_t imageIndex = 0; imageIndex < messages[i].imageDataUrls.size(); ++imageIndex)
+            {
+                if (imageIndex > 0)
+                    body << ",";
+                body << "{\"type\":\"image_url\",\"image_url\":{\"url\":\""
+                     << *messages[i].imageDataUrls[imageIndex] << "\"}}";
+            }
+            body << "]";
+        }
+        else
+        {
+            body << "\"" << escaped << "\"";
+        }
         body << "}";
     }
 

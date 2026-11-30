@@ -3,10 +3,12 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <memory>
 
 struct ChatMessage {
     std::string role;
     std::string content;
+    std::vector<std::shared_ptr<const std::string>> imageDataUrls;
 };
 
 using StreamCallback = std::function<void(const std::string&, bool)>;

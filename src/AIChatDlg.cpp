@@ -9,13 +9,28 @@
 #include <sstream>
 #include <commctrl.h>
 #include <process.h>
+#include <commdlg.h>
+#include <cderr.h>
+#include <wincrypt.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <filesystem>
+#include <fstream>
 
 #pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "uuid.lib")
 
 static const int BUBBLE_PAD_X = 12;
 static const int BUBBLE_PAD_Y = 8;
 static const int BUBBLE_RADIUS = 10;
 static const int BUBBLE_MARGIN = 8;
+static constexpr size_t MAX_CHAT_IMAGES = 3;
+static constexpr size_t MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+static constexpr char PNG_SIGNATURE[] = "\x89PNG\r\n\x1a\n";
 
 static COLORREF DarkBg()          { return RGB(0x1e, 0x1e, 0x1e); }
 static COLORREF LightBg()         { return RGB(0xf0, 0xf0, 0xf0); }
@@ -142,6 +157,9 @@ INT_PTR AIChatDlg::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         case IDC_CHAT_INSERT:
             OnInsert();
             break;
+        case IDC_CHAT_IMAGE:
+            OnImage();
+            break;
         }
         break;
 
@@ -216,6 +234,7 @@ void AIChatDlg::OnCreate()
     m_hSendBtn = GetDlgItem(m_hWnd, IDC_CHAT_SEND);
     m_hClearBtn = GetDlgItem(m_hWnd, IDC_CHAT_CLEAR);
     m_hInsertBtn = GetDlgItem(m_hWnd, IDC_CHAT_INSERT);
+    m_hImageBtn = GetDlgItem(m_hWnd, IDC_CHAT_IMAGE);
     m_hStatusText = GetDlgItem(m_hWnd, IDC_STATUS_TEXT);
 
     SetWindowSubclass(m_hChatList, ChatViewProc, 0, reinterpret_cast<DWORD_PTR>(this));
@@ -236,10 +255,16 @@ void AIChatDlg::OnDestroy()
 LRESULT CALLBACK AIChatDlg::ChatInputProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
                                          UINT_PTR, DWORD_PTR data)
 {
+    auto* dlg = reinterpret_cast<AIChatDlg*>(data);
+    if ((msg == WM_PASTE || (msg == WM_CHAR && wParam == 0x16) ||
+         (msg == WM_KEYDOWN && wParam == VK_INSERT && GetKeyState(VK_SHIFT) < 0)) &&
+        dlg->TryPasteImage())
+        return 0;
+
     if (msg == WM_CHAR && wParam == L'\r' && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_CONTROL) >= 0)
     {
         if (!(HIWORD(lParam) & KF_REPEAT))
-            reinterpret_cast<AIChatDlg*>(data)->OnSend();
+            dlg->OnSend();
         return 0;
     }
     return DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -278,10 +303,11 @@ void AIChatDlg::OnSize()
     MoveWindow(m_hInputEdit, margin, inputTop,
         rc.right - margin * 2, inputHeight, TRUE);
 
-    int btnWidth = (std::max)(0L, (rc.right - margin * 2 - gap * 2) / 3);
+    int btnWidth = (std::max)(0L, (rc.right - margin * 2 - gap * 3) / 4);
     MoveWindow(m_hSendBtn, margin, btnAreaTop, btnWidth, btnHeight, TRUE);
     MoveWindow(m_hClearBtn, margin + btnWidth + gap, btnAreaTop, btnWidth, btnHeight, TRUE);
     MoveWindow(m_hInsertBtn, margin + (btnWidth + gap) * 2, btnAreaTop, btnWidth, btnHeight, TRUE);
+    MoveWindow(m_hImageBtn, margin + (btnWidth + gap) * 3, btnAreaTop, btnWidth, btnHeight, TRUE);
     RefreshChat(0);
     InvalidateRect(m_hWnd, nullptr, TRUE);
 }
@@ -339,13 +365,267 @@ std::wstring AIChatDlg::GetCurrentEditorSelection()
     return Utf8ToWide(utf8Text);
 }
 
+static std::shared_ptr<const std::string> EncodeImageDataUrl(const std::string& bytes, const char* mimeType)
+{
+    const auto* data = reinterpret_cast<const BYTE*>(bytes.data());
+    const DWORD size = static_cast<DWORD>(bytes.size());
+    constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+    DWORD encodedSize = 0;
+    if (!CryptBinaryToStringA(data, size, flags, nullptr, &encodedSize))
+        return {};
+
+    std::string encoded(encodedSize, '\0');
+    if (!CryptBinaryToStringA(data, size, flags, encoded.data(), &encodedSize))
+        return {};
+
+    encoded.resize(encodedSize);
+    return std::make_shared<const std::string>(std::string("data:") + mimeType + ";base64," + encoded);
+}
+
+static std::shared_ptr<const std::string> LoadImageDataUrl(const std::filesystem::path& path,
+                                                         std::wstring& error)
+{
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto size = file.tellg();
+    if (size <= 0 || size > static_cast<std::streamoff>(MAX_IMAGE_BYTES))
+    {
+        error = L"Select a readable image up to 10 MB.";
+        return {};
+    }
+
+    std::string bytes(static_cast<size_t>(size), '\0');
+    file.seekg(0);
+    if (!file.read(bytes.data(), static_cast<std::streamsize>(size)))
+    {
+        error = L"Could not read the image.";
+        return {};
+    }
+
+    const char* mimeType;
+    if (bytes.compare(0, sizeof(PNG_SIGNATURE) - 1, PNG_SIGNATURE) == 0)
+        mimeType = "image/png";
+    else if (bytes.compare(0, 3, "\xff\xd8\xff") == 0)
+        mimeType = "image/jpeg";
+    else
+    {
+        error = L"Select a PNG or JPEG image.";
+        return {};
+    }
+
+    auto image = EncodeImageDataUrl(bytes, mimeType);
+    if (!image)
+        error = L"Could not encode the image.";
+    return image;
+}
+
+static HRESULT EncodeBitmapAsPng(HBITMAP bitmap, std::string& bytes)
+{
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmap> source;
+    ComPtr<IStream> stream;
+    ComPtr<IWICBitmapEncoder> encoder;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    WICPixelFormatGUID pixelFormat = GUID_WICPixelFormat24bppBGR;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                               IID_PPV_ARGS(factory.GetAddressOf()))) ||
+        FAILED(factory->CreateBitmapFromHBITMAP(bitmap, nullptr, WICBitmapIgnoreAlpha, source.GetAddressOf())) ||
+        FAILED(CreateStreamOnHGlobal(nullptr, TRUE, stream.GetAddressOf())) ||
+        FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, encoder.GetAddressOf())) ||
+        FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
+        FAILED(encoder->CreateNewFrame(frame.GetAddressOf(), nullptr)) ||
+        FAILED(frame->Initialize(nullptr)) ||
+        FAILED(frame->SetPixelFormat(&pixelFormat)) ||
+        FAILED(frame->WriteSource(source.Get(), nullptr)) ||
+        FAILED(frame->Commit()) || FAILED(encoder->Commit()))
+        return E_FAIL;
+
+    STATSTG stat{};
+    if (FAILED(stream->Stat(&stat, STATFLAG_NONAME)))
+        return E_FAIL;
+    if (stat.cbSize.QuadPart > MAX_IMAGE_BYTES)
+        return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+
+    bytes.resize(static_cast<size_t>(stat.cbSize.QuadPart));
+    LARGE_INTEGER start{};
+    ULONG read = 0;
+    if (FAILED(stream->Seek(start, STREAM_SEEK_SET, nullptr)) ||
+        FAILED(stream->Read(bytes.data(), static_cast<ULONG>(bytes.size()), &read)) || read != bytes.size())
+        return E_FAIL;
+    return S_OK;
+}
+
+static HRESULT ReadClipboardPng(UINT pngFormat, std::string& bytes)
+{
+    if (pngFormat)
+    {
+        HGLOBAL png = GetClipboardData(pngFormat);
+        const SIZE_T size = GlobalSize(png);
+        if (size > MAX_IMAGE_BYTES)
+            return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+        if (size >= sizeof(PNG_SIGNATURE) - 1)
+        {
+            const auto* data = static_cast<const char*>(GlobalLock(png));
+            if (data)
+            {
+                if (memcmp(data, PNG_SIGNATURE, sizeof(PNG_SIGNATURE) - 1) == 0)
+                    bytes.assign(data, size);
+                GlobalUnlock(png);
+                if (!bytes.empty())
+                    return S_OK;
+            }
+        }
+    }
+
+    const HBITMAP bitmap = static_cast<HBITMAP>(GetClipboardData(CF_BITMAP));
+    if (!bitmap)
+        return E_FAIL;
+
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(initialized) && initialized != RPC_E_CHANGED_MODE)
+        return initialized;
+    const HRESULT result = EncodeBitmapAsPng(bitmap, bytes);
+    if (SUCCEEDED(initialized))
+        CoUninitialize();
+    return result;
+}
+
+bool AIChatDlg::TryPasteImage()
+{
+    static const UINT pngFormat = RegisterClipboardFormatW(L"PNG");
+    if (!IsClipboardFormatAvailable(pngFormat) && !IsClipboardFormatAvailable(CF_BITMAP))
+        return false;
+    if (m_streaming)
+    {
+        SetStatus(L"Wait for the current response before attaching images.");
+        return true;
+    }
+    if (m_imageDataUrls.size() >= MAX_CHAT_IMAGES)
+    {
+        SetStatus(L"Select up to 3 images.");
+        return true;
+    }
+    if (!OpenClipboard(m_hWnd))
+    {
+        SetStatus(L"Could not open the clipboard.");
+        return true;
+    }
+
+    std::string bytes;
+    const HRESULT result = ReadClipboardPng(pngFormat, bytes);
+    CloseClipboard();
+    if (FAILED(result))
+    {
+        SetStatus(result == HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE)
+            ? L"Select a readable image up to 10 MB." : L"Could not read the clipboard image.");
+        return true;
+    }
+
+    auto image = EncodeImageDataUrl(bytes, "image/png");
+    if (!image)
+    {
+        SetStatus(L"Could not encode the image.");
+        return true;
+    }
+
+    m_imageNames.push_back(L"Clipboard image.png");
+    m_imageDataUrls.push_back(std::move(image));
+    UpdateImageStatus();
+    return true;
+}
+
+void AIChatDlg::OnImage()
+{
+    if (m_streaming)
+        return;
+
+    if (!m_imageDataUrls.empty())
+    {
+        const bool multiple = m_imageDataUrls.size() > 1;
+        ClearImages();
+        SetStatus(multiple ? L"Images removed." : L"Image removed.");
+        return;
+    }
+
+    wchar_t filename[32768]{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = m_hWnd;
+    dialog.lpstrTitle = L"Attach up to 3 images";
+    dialog.lpstrFilter = L"Images (*.png;*.jpg;*.jpeg)\0*.png;*.jpg;*.jpeg\0";
+    dialog.lpstrFile = filename;
+    dialog.nMaxFile = ARRAYSIZE(filename);
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR |
+                   OFN_EXPLORER | OFN_ALLOWMULTISELECT;
+    if (!GetOpenFileNameW(&dialog))
+    {
+        const DWORD error = CommDlgExtendedError();
+        if (error == FNERR_BUFFERTOOSMALL)
+            SetStatus(L"Select up to 3 images.");
+        else if (error)
+            SetStatus(L"Could not open the image picker.");
+        return;
+    }
+
+    std::vector<std::filesystem::path> paths;
+    if (dialog.nFileOffset > wcslen(filename))
+    {
+        const std::filesystem::path directory(filename);
+        for (const wchar_t* name = filename + dialog.nFileOffset; *name; name += wcslen(name) + 1)
+        {
+            if (paths.size() == MAX_CHAT_IMAGES)
+            {
+                SetStatus(L"Select up to 3 images.");
+                return;
+            }
+            paths.push_back(directory / name);
+        }
+    }
+    else
+    {
+        paths.emplace_back(filename);
+    }
+
+    std::vector<std::wstring> names;
+    std::vector<std::shared_ptr<const std::string>> images;
+    for (const auto& path : paths)
+    {
+        std::wstring error;
+        auto image = LoadImageDataUrl(path, error);
+        if (!image)
+        {
+            SetStatus(paths.size() == 1 ? error : path.filename().wstring() + L"\n" + error);
+            return;
+        }
+        names.push_back(path.filename().wstring());
+        images.push_back(std::move(image));
+    }
+    m_imageNames = std::move(names);
+    m_imageDataUrls = std::move(images);
+    UpdateImageStatus();
+}
+
+void AIChatDlg::UpdateImageStatus()
+{
+    SetWindowTextW(m_hImageBtn, L"&Remove");
+    SetStatus(m_imageNames.size() == 1 ? L"Attached: " + m_imageNames.front()
+              : std::to_wstring(m_imageNames.size()) + L" images attached.");
+}
+
+void AIChatDlg::ClearImages()
+{
+    m_imageDataUrls.clear();
+    m_imageNames.clear();
+    SetWindowTextW(m_hImageBtn, L"Add I&mage");
+}
+
 void AIChatDlg::OnSend()
 {
     if (m_streaming)
         return;
 
     int len = GetWindowTextLengthW(m_hInputEdit);
-    if (len == 0 && m_selectedText.empty())
+    if (len == 0 && m_selectedText.empty() && m_imageDataUrls.empty())
     {
         std::wstring currentSel = GetCurrentEditorSelection();
         if (currentSel.empty())
@@ -372,24 +652,44 @@ void AIChatDlg::OnSend()
         m_selectedText.clear();
     }
 
-    if (!apiInput.empty())
+    const bool hasImages = !m_imageDataUrls.empty();
+    if (!apiInput.empty() || hasImages)
     {
         ChatMessage userMsg;
         userMsg.role = "user";
-        int wlen = (int)apiInput.size();
-        int ulen = WideCharToMultiByte(CP_UTF8, 0, apiInput.c_str(), wlen, nullptr, 0, nullptr, nullptr);
-        userMsg.content.resize(ulen);
-        WideCharToMultiByte(CP_UTF8, 0, apiInput.c_str(), wlen, &userMsg.content[0], ulen, nullptr, nullptr);
+        userMsg.imageDataUrls = std::move(m_imageDataUrls);
+        if (!apiInput.empty())
+        {
+            int wlen = (int)apiInput.size();
+            int ulen = WideCharToMultiByte(CP_UTF8, 0, apiInput.c_str(), wlen, nullptr, 0, nullptr, nullptr);
+            userMsg.content.resize(ulen);
+            WideCharToMultiByte(CP_UTF8, 0, apiInput.c_str(), wlen, userMsg.content.data(), ulen, nullptr, nullptr);
+        }
         m_messages.push_back(userMsg);
 
-        if (input.empty())
+        if (input.empty() && !context.empty())
             input = L"*(Code selection sent as context)*";
+        if (hasImages)
+        {
+            if (!input.empty())
+                input += L"\n\n";
+            for (size_t i = 0; i < m_imageNames.size(); ++i)
+            {
+                if (i > 0)
+                    input += L"\n";
+                input += L"Image: " + m_imageNames[i];
+            }
+            ClearImages();
+        }
         AppendChatMessage(L"You", input);
         UpdateWindow(m_hChatList);
     }
 
     EnableWindow(m_hSendBtn, FALSE);
     EnableWindow(m_hInsertBtn, FALSE);
+    EnableWindow(m_hImageBtn, FALSE);
+    if (hasImages)
+        EnableWindow(m_hClearBtn, FALSE);
 
     BubbleItem placeholder;
     placeholder.role = L"Claude";
@@ -524,6 +824,8 @@ void AIChatDlg::OnChatDone(bool truncated, const std::string& error)
         {
             m_bubbles[m_streamItemIndex].content = L"[Connection error or empty response]";
         }
+        if (!m_messages.empty() && !m_messages.back().imageDataUrls.empty())
+            m_messages.pop_back();
     }
 
     RefreshChat(m_streamItemIndex);
@@ -533,6 +835,8 @@ void AIChatDlg::OnChatDone(bool truncated, const std::string& error)
     m_streamItemIndex = -1;
     EnableWindow(m_hSendBtn, TRUE);
     EnableWindow(m_hInsertBtn, m_hasResponse);
+    EnableWindow(m_hImageBtn, TRUE);
+    EnableWindow(m_hClearBtn, TRUE);
     SetStatus(m_hasResponse ? L"Ready." : L"Request failed.");
 }
 
@@ -567,15 +871,20 @@ void AIChatDlg::OnInsert()
 
 void AIChatDlg::OnClear()
 {
+    if (m_streaming && !IsWindowEnabled(m_hClearBtn))
+        return;
+
     m_messages.clear();
     m_bubbles.clear();
     m_streamBuffer.clear();
     m_streaming = false;
     m_streamItemIndex = -1;
+    ClearImages();
     RefreshChat(0);
     SetStatus(L"Chat cleared.");
     EnableWindow(m_hSendBtn, TRUE);
     EnableWindow(m_hInsertBtn, FALSE);
+    EnableWindow(m_hImageBtn, TRUE);
 }
 
 void AIChatDlg::AppendChatMessage(const std::wstring& role, const std::wstring& content)

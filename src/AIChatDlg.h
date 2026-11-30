@@ -47,6 +47,10 @@ private:
     void OnCreate();
     void OnDestroy();
     void OnSend();
+    void OnImage();
+    bool TryPasteImage();
+    void UpdateImageStatus();
+    void ClearImages();
     void OnClear();
     void OnInsert();
     void OnSize();
@@ -84,6 +88,7 @@ private:
     HWND m_hSendBtn = nullptr;
     HWND m_hClearBtn = nullptr;
     HWND m_hInsertBtn = nullptr;
+    HWND m_hImageBtn = nullptr;
     HWND m_hStatusText = nullptr;
 
     HttpClient m_httpClient;
@@ -93,6 +98,8 @@ private:
     int m_scrollPosition = 0;
     int m_scrollLimit = 0;
     std::wstring m_selectedText;
+    std::vector<std::wstring> m_imageNames;
+    std::vector<std::shared_ptr<const std::string>> m_imageDataUrls;
     bool m_streaming = false;
     bool m_thinking = false;
     bool m_darkMode = false;
