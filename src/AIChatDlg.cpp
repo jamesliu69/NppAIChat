@@ -228,6 +228,7 @@ void AIChatDlg::OnCreate()
     m_hStatusText = GetDlgItem(m_hWnd, IDC_STATUS_TEXT);
 
     SetWindowSubclass(m_hChatList, ChatViewProc, 0, reinterpret_cast<DWORD_PTR>(this));
+    SetWindowSubclass(m_hInputEdit, ChatInputProc, 0, reinterpret_cast<DWORD_PTR>(this));
     EnableWindow(m_hInsertBtn, FALSE);
     SetStatus(L"Ready. Select code and use 'Send Selection' or type a message.");
     UpdateDarkMode();
@@ -237,7 +238,20 @@ void AIChatDlg::OnDestroy()
 {
     StopThinking();
     RemoveWindowSubclass(m_hChatList, ChatViewProc, 0);
+    RemoveWindowSubclass(m_hInputEdit, ChatInputProc, 0);
     m_hWnd = nullptr;
+}
+
+LRESULT CALLBACK AIChatDlg::ChatInputProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                         UINT_PTR, DWORD_PTR data)
+{
+    if (msg == WM_CHAR && wParam == L'\r' && GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_CONTROL) >= 0)
+    {
+        if (!(HIWORD(lParam) & KF_REPEAT))
+            reinterpret_cast<AIChatDlg*>(data)->OnSend();
+        return 0;
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
 void AIChatDlg::OnSize()

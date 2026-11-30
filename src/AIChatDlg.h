@@ -61,6 +61,8 @@ private:
     void OnChatStream(const std::string& content);
     void OnChatDone(bool truncated, const std::string& error);
 
+    static LRESULT CALLBACK ChatInputProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                          UINT_PTR subclassId, DWORD_PTR data);
     static LRESULT CALLBACK ChatViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
                                          UINT_PTR subclassId, DWORD_PTR data);
     void RefreshChat(size_t firstChanged, bool followEnd = false);
