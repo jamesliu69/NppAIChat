@@ -75,7 +75,10 @@ void AIChatDlg::Init(HINSTANCE hInst, HWND hNpp)
 void AIChatDlg::Show()
 {
     if (m_hWnd)
+    {
         SendMessage(m_hNpp, NPPM_DMMSHOW, 0, (LPARAM)m_hWnd);
+        SetFocus(m_hInputEdit);
+    }
 }
 
 void AIChatDlg::Hide()
@@ -239,14 +242,16 @@ void AIChatDlg::OnCreate()
 
     SetWindowSubclass(m_hChatList, ChatViewProc, 0, reinterpret_cast<DWORD_PTR>(this));
     SetWindowSubclass(m_hInputEdit, ChatInputProc, 0, reinterpret_cast<DWORD_PTR>(this));
+    SendMessage(m_hNpp, NPPM_MODELESSDIALOG, MODELESSDIALOGADD, (LPARAM)m_hWnd);
     EnableWindow(m_hInsertBtn, FALSE);
-    SetStatus(L"Ready. Select code and use 'Send Selection' or type a message.");
+    SetStatus(L"Ready.");
     UpdateDarkMode();
 }
 
 void AIChatDlg::OnDestroy()
 {
     StopThinking();
+    SendMessage(m_hNpp, NPPM_MODELESSDIALOG, MODELESSDIALOGREMOVE, (LPARAM)m_hWnd);
     RemoveWindowSubclass(m_hChatList, ChatViewProc, 0);
     RemoveWindowSubclass(m_hInputEdit, ChatInputProc, 0);
     m_hWnd = nullptr;
@@ -286,7 +291,8 @@ void AIChatDlg::OnSize()
 
     int btnAreaBottom = rc.bottom - margin;
     int btnAreaTop = btnAreaBottom - btnHeight;
-    int inputBottom = btnAreaTop - gap;
+    int imageTop = btnAreaTop - gap - btnHeight;
+    int inputBottom = imageTop - gap;
     int inputTop = inputBottom - inputHeight;
     int statusBottom = inputTop - gap;
     int statusTop = statusBottom - statusHeight;
@@ -303,11 +309,12 @@ void AIChatDlg::OnSize()
     MoveWindow(m_hInputEdit, margin, inputTop,
         rc.right - margin * 2, inputHeight, TRUE);
 
-    int btnWidth = (std::max)(0L, (rc.right - margin * 2 - gap * 3) / 4);
+    MoveWindow(m_hImageBtn, margin, imageTop, rc.right - margin * 2, btnHeight, TRUE);
+
+    int btnWidth = (std::max)(0L, (rc.right - margin * 2 - gap * 2) / 3);
     MoveWindow(m_hSendBtn, margin, btnAreaTop, btnWidth, btnHeight, TRUE);
     MoveWindow(m_hClearBtn, margin + btnWidth + gap, btnAreaTop, btnWidth, btnHeight, TRUE);
     MoveWindow(m_hInsertBtn, margin + (btnWidth + gap) * 2, btnAreaTop, btnWidth, btnHeight, TRUE);
-    MoveWindow(m_hImageBtn, margin + (btnWidth + gap) * 3, btnAreaTop, btnWidth, btnHeight, TRUE);
     RefreshChat(0);
     InvalidateRect(m_hWnd, nullptr, TRUE);
 }

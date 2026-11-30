@@ -40,13 +40,16 @@ FONT 9, "Segoe UI", 0, 0
 BEGIN
     CONTROL     "", IDC_CHAT_EDIT, "STATIC",
                 WS_VSCROLL | WS_TABSTOP | SS_NOTIFY,
-                4, 4, 292, 246
+                4, 4, 292, 218
 
-    LTEXT       "Status:", IDC_STATUS_TEXT, 4, 252, 292, 22,
+    LTEXT       "Status:", IDC_STATUS_TEXT, 4, 224, 292, 22,
                 SS_SUNKEN
 
-    EDITTEXT    IDC_CHAT_INPUT, 4, 280, 292, 55,
+    EDITTEXT    IDC_CHAT_INPUT, 4, 252, 292, 55,
                 ES_MULTILINE | WS_VSCROLL | ES_AUTOVSCROLL | ES_WANTRETURN
+
+    PUSHBUTTON  "Add I&mage", IDC_CHAT_IMAGE, 4, 313, 292, 24,
+                BS_PUSHBUTTON
 
     PUSHBUTTON  "&Send", IDC_CHAT_SEND, 4, 345, 70, 24,
                 BS_PUSHBUTTON
@@ -55,9 +58,6 @@ BEGIN
                 BS_PUSHBUTTON
 
     PUSHBUTTON  "&Insert", IDC_CHAT_INSERT, 158, 345, 80, 24,
-                BS_PUSHBUTTON
-
-    PUSHBUTTON  "Add I&mage", IDC_CHAT_IMAGE, 242, 345, 54, 24,
                 BS_PUSHBUTTON
 END
 
