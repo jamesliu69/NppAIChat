@@ -13,7 +13,8 @@
 NppData nppData;
 HINSTANCE g_hInst = nullptr;
 
-FuncItem funcItems[3];
+FuncItem funcItems[4];
+static ShortcutKey toggleChatShortcut{true, false, true, VK_F12};
 AIChatDlg g_chatDlg;
 HttpClient g_httpClient;
 
@@ -106,6 +107,11 @@ void ToggleChatPanel()
         g_chatDlg.Show();
 }
 
+static void ConfigureToggleShortcut()
+{
+    SendMessage(nppData._nppHandle, NPPM_MENUCOMMAND, 0, IDM_SETTING_SHORTCUT_MAPPER);
+}
+
 void ShowConfigDialog()
 {
     AIConfigDlg configDlg;
@@ -152,12 +158,13 @@ extern "C" __declspec(dllexport) const wchar_t* getName()
 
 extern "C" __declspec(dllexport) FuncItem* getFuncsArray(int* nbF)
 {
-    *nbF = 3;
+    *nbF = 4;
 
     wcscpy_s(funcItems[0]._itemName, L"Toggle AI Chat Panel");
     funcItems[0]._pFunc = ToggleChatPanel;
     funcItems[0]._cmdID = ID_PLUGIN_TOGGLE_CHAT;
     funcItems[0]._init2Check = false;
+    funcItems[0]._pShKey = &toggleChatShortcut;
 
     wcscpy_s(funcItems[1]._itemName, L"Send Selection to AI");
     funcItems[1]._pFunc = SendSelectionToAI;
@@ -168,6 +175,9 @@ extern "C" __declspec(dllexport) FuncItem* getFuncsArray(int* nbF)
     funcItems[2]._pFunc = ShowConfigDialog;
     funcItems[2]._cmdID = ID_PLUGIN_CONFIGURE;
     funcItems[2]._init2Check = false;
+
+    wcscpy_s(funcItems[3]._itemName, L"Configure Toggle Shortcut...");
+    funcItems[3]._pFunc = ConfigureToggleShortcut;
 
     return funcItems;
 }

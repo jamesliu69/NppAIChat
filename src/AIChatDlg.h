@@ -93,7 +93,6 @@ private:
     int m_scrollPosition = 0;
     int m_scrollLimit = 0;
     std::wstring m_selectedText;
-    bool m_visible = false;
     bool m_streaming = false;
     bool m_thinking = false;
     bool m_darkMode = false;

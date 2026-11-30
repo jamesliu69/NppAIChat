@@ -60,24 +60,18 @@ void AIChatDlg::Init(HINSTANCE hInst, HWND hNpp)
 void AIChatDlg::Show()
 {
     if (m_hWnd)
-    {
         SendMessage(m_hNpp, NPPM_DMMSHOW, 0, (LPARAM)m_hWnd);
-        m_visible = true;
-    }
 }
 
 void AIChatDlg::Hide()
 {
     if (m_hWnd)
-    {
         SendMessage(m_hNpp, NPPM_DMMHIDE, 0, (LPARAM)m_hWnd);
-        m_visible = false;
-    }
 }
 
 bool AIChatDlg::IsVisible() const
 {
-    return m_visible;
+    return IsWindowVisible(m_hWnd) != FALSE;
 }
 
 void AIChatDlg::SetSelectedText(const std::wstring& text)
@@ -206,10 +200,7 @@ INT_PTR AIChatDlg::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     {
         LPNMHDR nmhdr = reinterpret_cast<LPNMHDR>(lParam);
         if (nmhdr->code == DMN_CLOSE)
-        {
             StopThinking();
-            m_visible = false;
-        }
         else if (nmhdr->code == DMN_DOCK)
             UpdateDarkMode();
         break;

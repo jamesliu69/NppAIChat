@@ -101,7 +101,8 @@ Anthropic's API is **not** OpenAI-compatible by default. Use a proxy like [openr
 |---|---|
 | Send message | Press **Enter** in the input box or click **Send** |
 | Insert a line break | Press **Shift+Enter** in the input box |
-| Set a shortcut to toggle the chat panel | Go to **Settings → Shortcut Mapper → Plugin commands**, select **Toggle AI Chat Panel**, and click **Modify** |
+| Toggle the chat panel | Press **Ctrl+Shift+F12** by default or choose **Toggle AI Chat Panel** from the plugin menu |
+| Change the chat panel shortcut | Choose **Configure Toggle Shortcut...** from the plugin menu. In **Plugin commands**, select **Toggle AI Chat Panel** and click **Modify** |
 | Send code selection | Select text in the editor, then **Plugins → AI Chat → Send Selection** |
 | Insert response | Click **Insert ▼** — pastes the last AI reply at the cursor |
 | Copy a message | Right-click a bubble → **Copy Message**, or double-click to open a view dialog |
