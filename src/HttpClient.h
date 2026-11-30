@@ -44,6 +44,6 @@ private:
     bool m_truncated = false;
 
     bool EnsureInitialized();
-    std::string BuildRequestBody(const std::vector<ChatMessage>& messages);
+    std::string BuildRequestBody(const std::vector<ChatMessage>& messages, bool useReasoningParameters);
     bool ParseSSE(const std::string& data, std::string& content, bool& done);
 };

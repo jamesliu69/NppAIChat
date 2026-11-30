@@ -1,5 +1,10 @@
 #include "AIChat.h"
 #include "AIChatDlg.h"
+#include "ChatMarkdown.h"
+#include <windowsx.h>
+#include <algorithm>
+#include <memory>
+#include <new>
 #include <string>
 #include <sstream>
 #include <commctrl.h>
@@ -117,7 +122,8 @@ INT_PTR AIChatDlg::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
 
     case WM_CHAT_DONE:
     {
-        OnChatDone(wParam != 0, std::string());
+        std::unique_ptr<std::string> error(reinterpret_cast<std::string*>(lParam));
+        OnChatDone(wParam != 0, error ? *error : std::string());
         break;
     }
 
@@ -143,55 +149,21 @@ INT_PTR AIChatDlg::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             OnInsert();
             break;
         }
-        if (LOWORD(wParam) == IDC_CHAT_EDIT && HIWORD(wParam) == LBN_DBLCLK)
-        {
-            int sel = (int)SendMessage(m_hChatList, LB_GETCURSEL, 0, 0);
-            if (sel != LB_ERR && sel < (int)m_bubbles.size())
-            {
-                std::wstring title = m_bubbles[sel].role;
-                std::wstring text = m_bubbles[sel].content;
-                if (!text.empty())
-                {
-                    DialogBoxParam(m_hInst, MAKEINTRESOURCE(IDD_VIEWMSG_DIALOG),
-                                   m_hWnd, [](HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) -> INT_PTR
-                    {
-                        if (msg == WM_INITDIALOG)
-                        {
-                            const wchar_t* msgText = (const wchar_t*)lParam;
-                            std::wstring cap(msgText, min(40, (int)wcslen(msgText)));
-                            cap = L"Message - " + cap;
-                            SetWindowTextW(hDlg, cap.c_str());
-                            SetWindowTextW(GetDlgItem(hDlg, IDC_VIEWMSG_TEXT), msgText);
-                            return TRUE;
-                        }
-                        if (msg == WM_COMMAND && (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL))
-                        {
-                            EndDialog(hDlg, 0);
-                            return TRUE;
-                        }
-                        return FALSE;
-                    }, (LPARAM)text.c_str());
-                }
-            }
-        }
         break;
 
     case WM_CONTEXTMENU:
         if ((HWND)wParam == m_hChatList)
         {
-            int sx = (short)LOWORD(lParam);
-            int sy = (short)HIWORD(lParam);
-            POINT pt = { sx, sy };
+            POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            const POINT screen = pt;
             ScreenToClient(m_hChatList, &pt);
-
-            int itemIndex = (int)SendMessage(m_hChatList, LB_ITEMFROMPOINT, 0, MAKELPARAM(pt.x, pt.y));
-            if (HIWORD(itemIndex) == 0 && LOWORD(itemIndex) < (int)m_bubbles.size())
+            int itemIndex = BubbleAt(pt.y);
+            if (itemIndex >= 0)
             {
-                itemIndex = LOWORD(itemIndex);
                 HMENU hMenu = CreatePopupMenu();
                 AppendMenuW(hMenu, MF_STRING, 1, L"Copy Message");
                 int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_NONOTIFY,
-                                         sx, sy, 0, m_hWnd, nullptr);
+                                         screen.x, screen.y, 0, m_hWnd, nullptr);
                 DestroyMenu(hMenu);
 
                 if (cmd == 1)
@@ -216,59 +188,15 @@ INT_PTR AIChatDlg::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         }
         break;
 
-    case WM_MEASUREITEM:
+    case WM_MOUSEWHEEL:
     {
-        LPMEASUREITEMSTRUCT mis = reinterpret_cast<LPMEASUREITEMSTRUCT>(lParam);
-        if (mis->CtlID == IDC_CHAT_EDIT)
-        {
-            RECT rc;
-            GetClientRect(m_hChatList, &rc);
-            int availWidth = rc.right - rc.left - BUBBLE_MARGIN * 2 - BUBBLE_PAD_X * 2;
-            if (availWidth < 50) availWidth = 50;
-
-            if (mis->itemID < m_bubbles.size())
-            {
-                const auto& item = m_bubbles[mis->itemID];
-                RECT textRc = {0, 0, availWidth, 0};
-                HDC hdc = GetDC(m_hChatList);
-                HFONT hFont = (HFONT)SendMessage(m_hWnd, WM_GETFONT, 0, 0);
-                HFONT hOld = (HFONT)SelectObject(hdc, hFont);
-                DrawTextW(hdc, item.content.c_str(), (int)item.content.size(), &textRc,
-                          DT_CALCRECT | DT_WORDBREAK | DT_LEFT);
-                SelectObject(hdc, hOld);
-                ReleaseDC(m_hChatList, hdc);
-                mis->itemHeight = textRc.bottom - textRc.top + BUBBLE_PAD_Y * 2 + 16;
-                if (mis->itemHeight < 50) mis->itemHeight = 50;
-            }
-            else
-            {
-                mis->itemHeight = 50;
-            }
-        }
-        return TRUE;
-    }
-
-    case WM_DRAWITEM:
-    {
-        LPDRAWITEMSTRUCT dis = reinterpret_cast<LPDRAWITEMSTRUCT>(lParam);
-        if (dis->CtlID == IDC_CHAT_EDIT && dis->itemID != -1 &&
-            dis->itemID < (UINT)m_bubbles.size())
-        {
-            DrawBubble(dis->hDC, dis->rcItem,
-                       m_bubbles[dis->itemID].role,
-                       m_bubbles[dis->itemID].content,
-                       m_darkMode);
-        }
-        return TRUE;
-    }
-
-    case WM_CTLCOLORLISTBOX:
-        if ((HWND)lParam == m_hChatList && m_hBgBrush)
-        {
-            SetBkColor((HDC)wParam, m_darkMode ? DarkBg() : LightBg());
-            return (INT_PTR)m_hBgBrush;
-        }
+        RECT chat{};
+        GetWindowRect(m_hChatList, &chat);
+        POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        if (PtInRect(&chat, pt))
+            return SendMessage(m_hChatList, msg, wParam, lParam);
         break;
+    }
 
     case WM_DESTROY:
         OnDestroy();
@@ -299,6 +227,7 @@ void AIChatDlg::OnCreate()
     m_hInsertBtn = GetDlgItem(m_hWnd, IDC_CHAT_INSERT);
     m_hStatusText = GetDlgItem(m_hWnd, IDC_STATUS_TEXT);
 
+    SetWindowSubclass(m_hChatList, ChatViewProc, 0, reinterpret_cast<DWORD_PTR>(this));
     EnableWindow(m_hInsertBtn, FALSE);
     SetStatus(L"Ready. Select code and use 'Send Selection' or type a message.");
     UpdateDarkMode();
@@ -307,7 +236,7 @@ void AIChatDlg::OnCreate()
 void AIChatDlg::OnDestroy()
 {
     StopThinking();
-    if (m_hBgBrush) { DeleteObject(m_hBgBrush); m_hBgBrush = nullptr; }
+    RemoveWindowSubclass(m_hChatList, ChatViewProc, 0);
     m_hWnd = nullptr;
 }
 
@@ -336,7 +265,7 @@ void AIChatDlg::OnSize()
     if (listHeight < 40) listHeight = 40;
 
     MoveWindow(m_hChatList, margin, margin,
-        rc.right - margin * 2, listHeight, TRUE);
+        rc.right - margin * 2, listHeight, FALSE);
 
     MoveWindow(m_hStatusText, margin, listHeight + margin + gap,
         rc.right - margin * 2, statusHeight, TRUE);
@@ -344,11 +273,12 @@ void AIChatDlg::OnSize()
     MoveWindow(m_hInputEdit, margin, inputTop,
         rc.right - margin * 2, inputHeight, TRUE);
 
-    int btnWidth = 75;
-    int insertWidth = 85;
+    int btnWidth = (std::max)(0L, (rc.right - margin * 2 - gap * 2) / 3);
     MoveWindow(m_hSendBtn, margin, btnAreaTop, btnWidth, btnHeight, TRUE);
     MoveWindow(m_hClearBtn, margin + btnWidth + gap, btnAreaTop, btnWidth, btnHeight, TRUE);
-    MoveWindow(m_hInsertBtn, margin + (btnWidth + gap) * 2, btnAreaTop, insertWidth, btnHeight, TRUE);
+    MoveWindow(m_hInsertBtn, margin + (btnWidth + gap) * 2, btnAreaTop, btnWidth, btnHeight, TRUE);
+    RefreshChat(0);
+    InvalidateRect(m_hWnd, nullptr, TRUE);
 }
 
 void AIChatDlg::StartThinking(const std::wstring& modelName)
@@ -461,9 +391,7 @@ void AIChatDlg::OnSend()
     placeholder.content = L"";
     m_bubbles.push_back(placeholder);
     m_streamItemIndex = (int)m_bubbles.size() - 1;
-    int idx = (int)SendMessage(m_hChatList, LB_ADDSTRING, 0, (LPARAM)L"");
-    SendMessage(m_hChatList, LB_SETITEMDATA, idx, (LPARAM)m_streamItemIndex);
-    SendMessage(m_hChatList, LB_SETTOPINDEX, idx, 0);
+    RefreshChat(m_streamItemIndex, true);
 
     StartThinking(m_httpClient.GetModel());
     UpdateWindow(m_hChatList);
@@ -499,7 +427,13 @@ void AIChatDlg::OnSend()
 
     unsigned threadId;
     HANDLE hThread = (HANDLE)_beginthreadex(nullptr, 0, ChatThreadProc, req, 0, &threadId);
-    if (hThread) CloseHandle(hThread);
+    if (hThread)
+        CloseHandle(hThread);
+    else
+    {
+        delete req;
+        OnChatDone(false, "Error: Failed to start the request.");
+    }
 }
 
 unsigned __stdcall AIChatDlg::ChatThreadProc(void* lpParam)
@@ -519,15 +453,12 @@ unsigned __stdcall AIChatDlg::ChatThreadProc(void* lpParam)
         client.SendChat(req->messages,
             [hWnd = req->hWnd, &client](const std::string& content, bool done)
         {
-            if (done)
+            auto* data = content.empty() ? nullptr : new (std::nothrow) std::string(content);
+            if (done || data)
             {
-                PostMessage(hWnd, WM_CHAT_DONE, client.WasTruncated() ? 1 : 0, 0);
-            }
-            else
-            {
-                auto* s = new (std::nothrow) std::string(content);
-                if (s)
-                    PostMessage(hWnd, WM_CHAT_STREAM, 0, (LPARAM)s);
+                if (!PostMessage(hWnd, done ? WM_CHAT_DONE : WM_CHAT_STREAM,
+                    done && client.WasTruncated() ? 1 : 0, (LPARAM)data))
+                    delete data;
             }
         });
     }
@@ -550,18 +481,8 @@ void AIChatDlg::OnChatStream(const std::string& content)
     try
     {
         m_streamBuffer += content;
-        std::wstring wtext = Utf8ToWide(m_streamBuffer);
-        if (m_streamItemIndex >= 0 && m_streamItemIndex < (int)m_bubbles.size())
-        {
-            m_bubbles[m_streamItemIndex].content = wtext;
-            RECT rc;
-            GetClientRect(m_hChatList, &rc);
-            int newH = CalcBubbleHeight(wtext, rc.right - rc.left);
-            SendMessage(m_hChatList, LB_SETITEMHEIGHT, m_streamItemIndex, MAKELPARAM(newH, 0));
-            InvalidateRect(m_hChatList, nullptr, TRUE);
-            int count = (int)SendMessage(m_hChatList, LB_GETCOUNT, 0, 0);
-            SendMessage(m_hChatList, LB_SETTOPINDEX, count - 1, 0);
-        }
+        m_bubbles[m_streamItemIndex].content = Utf8ToWide(m_streamBuffer);
+        RefreshChat(m_streamItemIndex);
     }
     catch (...)
     {
@@ -590,7 +511,7 @@ void AIChatDlg::OnChatDone(bool truncated, const std::string& error)
     }
     else if (m_streamItemIndex >= 0 && m_streamItemIndex < (int)m_bubbles.size())
     {
-        if (!error.empty() && error.find("Error") != std::string::npos)
+        if (!error.empty())
         {
             m_bubbles[m_streamItemIndex].content = Utf8ToWide(error);
         }
@@ -600,21 +521,14 @@ void AIChatDlg::OnChatDone(bool truncated, const std::string& error)
         }
     }
 
-    if (m_streamItemIndex >= 0 && m_streamItemIndex < (int)m_bubbles.size())
-    {
-        RECT rc;
-        GetClientRect(m_hChatList, &rc);
-        int newH = CalcBubbleHeight(m_bubbles[m_streamItemIndex].content, rc.right - rc.left);
-        SendMessage(m_hChatList, LB_SETITEMHEIGHT, m_streamItemIndex, MAKELPARAM(newH, 0));
-        InvalidateRect(m_hChatList, nullptr, TRUE);
-    }
+    RefreshChat(m_streamItemIndex);
 
     m_streamBuffer.clear();
     m_streaming = false;
     m_streamItemIndex = -1;
     EnableWindow(m_hSendBtn, TRUE);
     EnableWindow(m_hInsertBtn, m_hasResponse);
-    SetStatus(L"Ready.");
+    SetStatus(m_hasResponse ? L"Ready." : L"Request failed.");
 }
 
 void AIChatDlg::OnInsert()
@@ -653,7 +567,7 @@ void AIChatDlg::OnClear()
     m_streamBuffer.clear();
     m_streaming = false;
     m_streamItemIndex = -1;
-    SendMessage(m_hChatList, LB_RESETCONTENT, 0, 0);
+    RefreshChat(0);
     SetStatus(L"Chat cleared.");
     EnableWindow(m_hSendBtn, TRUE);
     EnableWindow(m_hInsertBtn, FALSE);
@@ -666,25 +580,7 @@ void AIChatDlg::AppendChatMessage(const std::wstring& role, const std::wstring& 
     item.content = content;
     m_bubbles.push_back(item);
 
-    int idx = (int)SendMessage(m_hChatList, LB_ADDSTRING, 0, (LPARAM)L"");
-    SendMessage(m_hChatList, LB_SETITEMDATA, idx, (LPARAM)(m_bubbles.size() - 1));
-    int count = (int)SendMessage(m_hChatList, LB_GETCOUNT, 0, 0);
-    SendMessage(m_hChatList, LB_SETTOPINDEX, count - 1, 0);
-}
-
-void AIChatDlg::AppendTextToChat(const std::wstring& text)
-{
-    if (m_streamItemIndex >= 0 && m_streamItemIndex < (int)m_bubbles.size())
-    {
-        m_bubbles[m_streamItemIndex].content += text;
-        RECT rc;
-        GetClientRect(m_hChatList, &rc);
-        int newH = CalcBubbleHeight(m_bubbles[m_streamItemIndex].content, rc.right - rc.left);
-        SendMessage(m_hChatList, LB_SETITEMHEIGHT, m_streamItemIndex, MAKELPARAM(newH, 0));
-        InvalidateRect(m_hChatList, nullptr, TRUE);
-        int count = (int)SendMessage(m_hChatList, LB_GETCOUNT, 0, 0);
-        SendMessage(m_hChatList, LB_SETTOPINDEX, count - 1, 0);
-    }
+    RefreshChat(m_bubbles.size() - 1, true);
 }
 
 void AIChatDlg::SetStatus(const std::wstring& text)
@@ -699,41 +595,200 @@ void AIChatDlg::UpdateDarkMode()
     {
         SendMessage(m_hNpp, NPPM_DARKMODESUBCLASSANDTHEME, 0x0000000B, (LPARAM)m_hWnd);
     }
-    if (m_hBgBrush) DeleteObject(m_hBgBrush);
-    m_hBgBrush = CreateSolidBrush(m_darkMode ? DarkBg() : LightBg());
     if (m_hChatList)
         InvalidateRect(m_hChatList, nullptr, TRUE);
 }
 
-int AIChatDlg::CalcBubbleHeight(const std::wstring& text, int listWidth)
+LRESULT CALLBACK AIChatDlg::ChatViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                        UINT_PTR, DWORD_PTR data)
 {
-    int availWidth = listWidth - BUBBLE_MARGIN * 2 - BUBBLE_PAD_X * 2;
-    if (availWidth < 50) availWidth = 50;
+    auto* chat = reinterpret_cast<AIChatDlg*>(data);
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    switch (msg)
+    {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+    {
+        PAINTSTRUCT paint;
+        HDC hdc = BeginPaint(hwnd, &paint);
+        chat->PaintChat(hdc, client);
+        EndPaint(hwnd, &paint);
+        return 0;
+    }
+    case WM_PRINTCLIENT:
+        chat->PaintChat(reinterpret_cast<HDC>(wParam), client);
+        return 0;
+    case WM_VSCROLL:
+    {
+        int position = chat->m_scrollPosition;
+        switch (LOWORD(wParam))
+        {
+        case SB_LINEUP: position -= 24; break;
+        case SB_LINEDOWN: position += 24; break;
+        case SB_PAGEUP: position -= client.bottom; break;
+        case SB_PAGEDOWN: position += client.bottom; break;
+        case SB_TOP: position = 0; break;
+        case SB_BOTTOM: position = chat->m_scrollLimit; break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION:
+        {
+            SCROLLINFO info{sizeof(info), SIF_TRACKPOS};
+            if (GetScrollInfo(hwnd, SB_VERT, &info))
+                position = info.nTrackPos;
+            break;
+        }
+        }
+        chat->ScrollChat(position);
+        return 0;
+    }
+    case WM_MOUSEWHEEL:
+    {
+        UINT lines = 3;
+        SystemParametersInfo(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+        const int step = lines == WHEEL_PAGESCROLL ? client.bottom : 20 * static_cast<int>(lines);
+        chat->ScrollChat(chat->m_scrollPosition - GET_WHEEL_DELTA_WPARAM(wParam) * step / WHEEL_DELTA);
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+        SetFocus(hwnd);
+        return 0;
+    case WM_LBUTTONDBLCLK:
+        chat->OpenMessage(chat->BubbleAt(GET_Y_LPARAM(lParam)));
+        return 0;
+    case WM_GETDLGCODE:
+        return DLGC_WANTARROWS;
+    case WM_KEYDOWN:
+        if (wParam == VK_UP || wParam == VK_DOWN)
+            SendMessage(hwnd, WM_VSCROLL, wParam == VK_UP ? SB_LINEUP : SB_LINEDOWN, 0);
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
 
-    RECT textRc = {0, 0, availWidth, 0};
+void AIChatDlg::RefreshChat(size_t firstChanged, bool followEnd)
+{
+    const bool atEnd = followEnd || m_scrollPosition == m_scrollLimit;
+    RECT client{};
+    GetClientRect(m_hChatList, &client);
+    m_bubbleBottoms.resize(m_bubbles.size());
     HDC hdc = GetDC(m_hChatList);
-    HFONT hFont = (HFONT)SendMessage(m_hWnd, WM_GETFONT, 0, 0);
-    HFONT hOld = (HFONT)SelectObject(hdc, hFont);
-    DrawTextW(hdc, text.c_str(), (int)text.size(), &textRc,
-              DT_CALCRECT | DT_WORDBREAK | DT_LEFT);
-    SelectObject(hdc, hOld);
+    HFONT font = (HFONT)SendMessage(m_hWnd, WM_GETFONT, 0, 0);
+    HGDIOBJ previousFont = SelectObject(hdc, font);
+    int bottom = firstChanged ? m_bubbleBottoms[firstChanged - 1] : 0;
+    for (size_t index = firstChanged; index < m_bubbles.size(); ++index)
+    {
+        bottom += CalcBubbleHeight(hdc, m_bubbles[index], client.right);
+        m_bubbleBottoms[index] = bottom;
+    }
+    SelectObject(hdc, previousFont);
     ReleaseDC(m_hChatList, hdc);
 
-    int h = textRc.bottom - textRc.top + BUBBLE_PAD_Y * 2 + 16;
-    if (h < 50) h = 50;
-    return h;
+    m_scrollLimit = (std::max)(0L, bottom - client.bottom);
+    m_scrollPosition = atEnd ? m_scrollLimit : std::clamp(m_scrollPosition, 0, m_scrollLimit);
+    SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL};
+    info.nMax = (std::max)(0, bottom - 1);
+    info.nPage = (std::max)(1L, client.bottom);
+    info.nPos = m_scrollPosition;
+    SetScrollInfo(m_hChatList, SB_VERT, &info, TRUE);
+    InvalidateRect(m_hChatList, nullptr, FALSE);
+}
+
+void AIChatDlg::ScrollChat(int position)
+{
+    position = std::clamp(position, 0, m_scrollLimit);
+    if (position == m_scrollPosition)
+        return;
+    m_scrollPosition = position;
+    SetScrollPos(m_hChatList, SB_VERT, position, TRUE);
+    InvalidateRect(m_hChatList, nullptr, FALSE);
+}
+
+int AIChatDlg::BubbleAt(int y) const
+{
+    if (y < 0)
+        return -1;
+    auto item = std::upper_bound(m_bubbleBottoms.begin(), m_bubbleBottoms.end(), y + m_scrollPosition);
+    return item == m_bubbleBottoms.end() ? -1 : static_cast<int>(item - m_bubbleBottoms.begin());
+}
+
+void AIChatDlg::OpenMessage(int index)
+{
+    if (index < 0 || m_bubbles[index].content.empty())
+        return;
+    std::wstring text = m_bubbles[index].content;
+    DialogBoxParam(m_hInst, MAKEINTRESOURCE(IDD_VIEWMSG_DIALOG), m_hWnd,
+        [](HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) -> INT_PTR
+        {
+            if (msg == WM_INITDIALOG)
+            {
+                const auto* message = reinterpret_cast<const wchar_t*>(lParam);
+                std::wstring title(message, (std::min)(40, (int)wcslen(message)));
+                SetWindowTextW(hDlg, title.c_str());
+                SetWindowTextW(GetDlgItem(hDlg, IDC_VIEWMSG_TEXT), message);
+                return TRUE;
+            }
+            if (msg == WM_COMMAND && (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL))
+            {
+                EndDialog(hDlg, LOWORD(wParam));
+                return TRUE;
+            }
+            return FALSE;
+        }, reinterpret_cast<LPARAM>(text.c_str()));
+}
+
+void AIChatDlg::PaintChat(HDC hdc, const RECT& client)
+{
+    if (client.right <= 0 || client.bottom <= 0)
+        return;
+    HDC buffer = CreateCompatibleDC(hdc);
+    HBITMAP bitmap = buffer ? CreateCompatibleBitmap(hdc, client.right, client.bottom) : nullptr;
+    HGDIOBJ previous = bitmap ? SelectObject(buffer, bitmap) : nullptr;
+    HDC target = previous ? buffer : hdc;
+    HBRUSH background = CreateSolidBrush(m_darkMode ? DarkBg() : LightBg());
+    FillRect(target, &client, background);
+    DeleteObject(background);
+
+    int first = BubbleAt(0);
+    for (int i = first; i >= 0 && i < static_cast<int>(m_bubbles.size()); ++i)
+    {
+        const int top = i ? m_bubbleBottoms[i - 1] : 0;
+        RECT bubble{0, top - m_scrollPosition, client.right, m_bubbleBottoms[i] - m_scrollPosition};
+        if (bubble.top >= client.bottom)
+            break;
+        DrawBubble(target, bubble, m_bubbles[i].role, m_bubbles[i].content, m_darkMode);
+    }
+    if (previous)
+    {
+        BitBlt(hdc, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
+        SelectObject(buffer, previous);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (buffer) DeleteDC(buffer);
+}
+
+int AIChatDlg::CalcBubbleHeight(HDC hdc, const BubbleItem& item, int width)
+{
+    RECT text{0, 0, (std::max)(1, width - 2 * (BUBBLE_MARGIN + BUBBLE_PAD_X)), 0};
+    int height;
+    if (item.role == L"You" || item.role == L"User")
+    {
+        height = DrawTextW(hdc, item.content.c_str(), (int)item.content.size(), &text,
+            DT_CALCRECT | DT_WORDBREAK | DT_LEFT | DT_NOPREFIX);
+    }
+    else
+    {
+        height = LayoutChatMarkdown(hdc, text, item.content, m_darkMode, false);
+    }
+    return (std::max)(50, height + 2 * (BUBBLE_PAD_Y + 4));
 }
 
 void AIChatDlg::DrawBubble(HDC hdc, const RECT& rect, const std::wstring& role,
                             const std::wstring& text, bool dark)
 {
-    COLORREF bgColor = dark ? DarkBg() : LightBg();
     COLORREF fillColor = (role == L"You" || role == L"User") ? UserFill(dark) : AsstFill(dark);
     COLORREF textColor = (role == L"You" || role == L"User") ? UserText(dark) : AsstText(dark);
-
-    HBRUSH bgBrush = CreateSolidBrush(bgColor);
-    FillRect(hdc, &rect, bgBrush);
-    DeleteObject(bgBrush);
 
     int bubbleL = rect.left + BUBBLE_MARGIN;
     int bubbleT = rect.top + 4;
@@ -778,8 +833,10 @@ void AIChatDlg::DrawBubble(HDC hdc, const RECT& rect, const std::wstring& role,
     textRect.bottom = bubbleB - BUBBLE_PAD_Y;
 
     SetTextColor(hdc, textColor);
-    DrawTextW(hdc, text.c_str(), (int)text.size(), &textRect,
-              DT_WORDBREAK | DT_LEFT | DT_NOPREFIX);
+    if (role == L"You" || role == L"User")
+        DrawTextW(hdc, text.c_str(), (int)text.size(), &textRect, DT_WORDBREAK | DT_LEFT | DT_NOPREFIX);
+    else
+        LayoutChatMarkdown(hdc, textRect, text, dark, true);
 
     SelectObject(hdc, hOldFont);
 }

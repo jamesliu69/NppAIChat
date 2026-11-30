@@ -24,6 +24,9 @@
     <ClInclude Include="src\AIChatDlg.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\ChatMarkdown.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\AIConfigDlg.h">
       <Filter>Header Files</Filter>
     </ClInclude>

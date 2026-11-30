@@ -54,7 +54,7 @@ void HttpClient::SetMaxTokens(int tokens)
     m_maxTokens = tokens;
 }
 
-std::string HttpClient::BuildRequestBody(const std::vector<ChatMessage>& messages)
+std::string HttpClient::BuildRequestBody(const std::vector<ChatMessage>& messages, bool useReasoningParameters)
 {
     std::ostringstream body;
     body << "{";
@@ -64,8 +64,15 @@ std::string HttpClient::BuildRequestBody(const std::vector<ChatMessage>& message
     WideCharToMultiByte(CP_UTF8, 0, m_model.c_str(), wideLen, &modelStr[0], utf8Len, nullptr, nullptr);
     body << "\"model\":\"" << modelStr << "\",";
     body << "\"stream\":true,";
-    body << "\"temperature\":" << m_temperature << ",";
-    body << "\"max_tokens\":" << m_maxTokens << ",";
+    if (useReasoningParameters)
+    {
+        body << "\"max_completion_tokens\":" << m_maxTokens << ",";
+    }
+    else
+    {
+        body << "\"temperature\":" << m_temperature << ",";
+        body << "\"max_tokens\":" << m_maxTokens << ",";
+    }
     body << "\"messages\":[";
 
     for (size_t i = 0; i < messages.size(); ++i)
@@ -250,7 +257,10 @@ bool HttpClient::SendChat(const std::vector<ChatMessage>& messages, StreamCallba
     WinHttpAddRequestHeaders(hRequest, authHeader.c_str(), (ULONG)-1L, WINHTTP_ADDREQ_FLAG_ADD);
     WinHttpAddRequestHeaders(hRequest, contentType.c_str(), (ULONG)-1L, WINHTTP_ADDREQ_FLAG_ADD);
 
-    std::string bodyStr = BuildRequestBody(messages);
+    const bool useReasoningParameters = _wcsicmp(host.c_str(), L"api.openai.com") == 0 &&
+        (m_model.rfind(L"gpt-5", 0) == 0 || m_model.rfind(L"gpt-6", 0) == 0 ||
+         m_model.rfind(L"o1", 0) == 0 || m_model.rfind(L"o3", 0) == 0 || m_model.rfind(L"o4", 0) == 0);
+    std::string bodyStr = BuildRequestBody(messages, useReasoningParameters);
 
     if (!WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
         (LPVOID)bodyStr.c_str(), (DWORD)bodyStr.length(), (DWORD)bodyStr.length(), 0))

@@ -98,6 +98,7 @@
     <ClInclude Include="src\resource.h" />
     <ClInclude Include="src\AIChat.h" />
     <ClInclude Include="src\AIChatDlg.h" />
+    <ClInclude Include="src\ChatMarkdown.h" />
     <ClInclude Include="src\AIConfigDlg.h" />
     <ClInclude Include="src\HttpClient.h" />
     <ClInclude Include="src\sdk\Docking.h" />

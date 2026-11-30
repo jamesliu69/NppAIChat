@@ -52,7 +52,6 @@ private:
     void OnSize();
     void OnThinkTimer();
     void AppendChatMessage(const std::wstring& role, const std::wstring& content);
-    void AppendTextToChat(const std::wstring& text);
     void SetStatus(const std::wstring& text);
     void StartThinking(const std::wstring& modelName);
     void StopThinking();
@@ -62,7 +61,14 @@ private:
     void OnChatStream(const std::string& content);
     void OnChatDone(bool truncated, const std::string& error);
 
-    int CalcBubbleHeight(const std::wstring& text, int listWidth);
+    static LRESULT CALLBACK ChatViewProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                         UINT_PTR subclassId, DWORD_PTR data);
+    void RefreshChat(size_t firstChanged, bool followEnd = false);
+    void ScrollChat(int position);
+    int BubbleAt(int y) const;
+    void OpenMessage(int index);
+    void PaintChat(HDC hdc, const RECT& client);
+    int CalcBubbleHeight(HDC hdc, const BubbleItem& item, int width);
     void DrawBubble(HDC hdc, const RECT& rect, const std::wstring& role,
                     const std::wstring& text, bool darkMode);
 
@@ -81,6 +87,9 @@ private:
     HttpClient m_httpClient;
     std::vector<ChatMessage> m_messages;
     std::vector<BubbleItem> m_bubbles;
+    std::vector<int> m_bubbleBottoms;
+    int m_scrollPosition = 0;
+    int m_scrollLimit = 0;
     std::wstring m_selectedText;
     bool m_visible = false;
     bool m_streaming = false;
@@ -88,7 +97,6 @@ private:
     bool m_darkMode = false;
     int m_thinkDotCount = 0;
     int m_streamItemIndex = -1;
-    HBRUSH m_hBgBrush = nullptr;
     std::string m_streamBuffer;
     std::string m_pendingError;
     bool m_hasResponse = false;
