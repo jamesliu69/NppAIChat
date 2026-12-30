@@ -30,6 +30,7 @@ ENDPOINT, MODEL, APIKEY, SYSPROMPT, TEMPERATURE = 1010, 1011, 1012, 1013, 1014
 BM_CLICK, WM_SETTEXT, WM_GETTEXT, GWL_STYLE, ES_NUMBER, IDOK = 0xF5, 0xC, 0xD, -16, 0x2000, 1
 CLEAR, IMAGE, WM_KEYDOWN, VK_RETURN = 1004, 1007, 0x100, 0x0D
 WM_PASTE, SCI_GOTOPOS = 0x302, 2025
+WM_CHAR, SCI_CLEARALL, SCI_SETCODEPAGE = 0x102, 2004, 2037
 SCI_GETLENGTH, SCI_GETCHARAT, SCI_SELECTALL = 2006, 2007, 2013
 WM_CONTEXTMENU, WM_VSCROLL, WM_LBUTTONDBLCLK, VK_DOWN, VIEW_TEXT = 0x7B, 0x115, 0x203, 0x28, 1020
 SB_LINEUP, SB_LINEDOWN, SB_TOP = 0, 1, 6
@@ -226,10 +227,13 @@ def read_ini():
     return path.read_text(encoding="utf-16") if path.exists() else ""
 
 
+PROMPT = "第一行\r\n第二行 😀 \"q\" " + "長" * 9000
+
+
 def check_settings(npp):
     cpp_ini = QA / "plugins/Config/NppAIChat.ini"
     before = cpp_ini.read_bytes() if cpp_ini.exists() else None
-    npp.configure(temperature="1.25", system_prompt="第一行\r\n第二行 😀")
+    npp.configure(temperature="1.25", system_prompt=PROMPT)
     saved = read_ini()
     assert "Temperature=125" in saved and "第一行\\r\\n第二行 😀" in saved, saved
     assert (cpp_ini.read_bytes() if cpp_ini.exists() else None) == before
@@ -239,7 +243,7 @@ def check_settings(npp):
 class MockServer:
     """OpenAI-compatible endpoint; each request takes the next queued reply."""
 
-    def __init__(self):
+    def __init__(self, port=0):
         self.requests, self.replies = [], []
         mock = self
 
@@ -262,13 +266,13 @@ class MockServer:
             def log_message(self, *_):
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.endpoint = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
 
     def reply(self, *texts, status=200, delay=0):
-        chunks = [("data: " + json.dumps({"choices": [{"delta": {"content": t}}]}) + "\n\n").encode() for t in texts]
+        chunks = [("data: " + json.dumps({"choices": [{"delta": {"content": t}}]}, separators=(",", ":")) + "\n\n").encode() for t in texts]
         self.replies.append((status, chunks + [b"data: [DONE]\n\n"], delay))
 
 
@@ -325,6 +329,7 @@ def check_chat(npp, server):
     payload = server.requests[-1][2]
     assert payload["model"] == "m2"
     assert payload["messages"][-1]["content"] == "[Code context]:\n```\nVerified 回覆\n```\n\nexplain"
+    npp.configure(system_prompt=PROMPT)
     u.PostMessageW(u.GetDlgItem(ids[0], CLEAR), BM_CLICK, 0, 0)
     wait_status(ids, "Chat cleared.")
     print("chat: error status, Enter to send, streaming, insert, live settings, selection context, clear")
@@ -525,6 +530,157 @@ def check_images(npp, server):
     print("images: paste, remove, three-image limit, sent as PNG data URLs; text paste unchanged")
 
 
+def bubble_text(npp, ids, y):
+    """The full text of the bubble at height y, read from its message dialog."""
+    u.SendMessageW(ids[CHAT], WM_VSCROLL, SB_TOP, 0)
+    before = set(windows())
+    u.PostMessageW(ids[CHAT], WM_LBUTTONDBLCLK, 1, (y << 16) | 40)
+
+    def message_dialog():
+        return next((h for h in windows() if h not in before and u.GetDlgItem(h, VIEW_TEXT)), None)
+    dialog = until(message_dialog)
+    value = text(u.GetDlgItem(dialog, VIEW_TEXT))
+    u.PostMessageW(u.GetDlgItem(dialog, IDOK), BM_CLICK, 0, 0)
+    until(lambda: not u.IsWindow(dialog))
+    return value
+
+
+def clear(ids):
+    u.PostMessageW(u.GetDlgItem(ids[0], CLEAR), BM_CLICK, 0, 0)
+    wait_status(ids, "Chat cleared.")
+
+
+def check_clear_while_streaming(npp, server):
+    ids = npp.panel("NppAIChatRust")
+    clear(ids)
+    requests = len(server.requests)
+    server.reply("OLD1 ", "OLD2 ", "OLD3 ", delay=0.4)
+    send(ids, "slow")
+    until(lambda: len(server.requests) > requests)
+    time.sleep(0.6)
+    clear(ids)
+    server.reply("NEW")
+    send(ids, "fast")
+    wait_status(ids, "Ready.")
+    time.sleep(1.5)
+    assert bubble_text(npp, ids, 65) == "NEW"
+    print("clear while streaming: stale chunks never reach the new reply")
+
+
+def check_big5(npp, server):
+    ids = npp.panel("NppAIChatRust")
+    clear(ids)
+    view = editor_text(npp)[0]
+    u.SendMessageW(view, SCI_SETCODEPAGE, 950, 0)
+    u.SendMessageW(view, SCI_CLEARALL, 0, 0)
+    for character in "中文":
+        u.SendMessageW(view, WM_CHAR, ord(character), 1)
+
+    def raw():
+        length = u.SendMessageW(view, SCI_GETLENGTH, 0, 0)
+        return bytes(u.SendMessageW(view, SCI_GETCHARAT, i, 0) & 0xFF for i in range(length))
+    assert raw() == "中文".encode("big5"), raw()
+    u.SendMessageW(view, SCI_SELECTALL, 0, 0)
+    server.reply("回覆")
+    send(ids, "what")
+    wait_status(ids, "Ready.")
+    content = server.requests[-1][2]["messages"][-1]["content"]
+    assert content == "[Code context]:\n```\n中文\n```\n\nwhat", content
+    u.PostMessageW(ids[INSERT], BM_CLICK, 0, 0)
+    until(lambda: raw() == "回覆".encode("big5"))
+    u.SendMessageW(view, SCI_CLEARALL, 0, 0)
+    u.SendMessageW(view, SCI_SETCODEPAGE, 65001, 0)
+    print("big5 document: selection sent and reply inserted without mojibake")
+
+
+def check_menu_commands(npp):
+    npp.run("NppAIChatRust", "Send Selection to AI")
+    box = npp.dialog("NppAIChatRust")
+    u.PostMessageW(box, WM_CLOSE, 0, 0)
+    until(lambda: not u.IsWindow(box))
+    before = set(windows())
+    npp.run("NppAIChatRust", "Configure Toggle Shortcut...")
+
+    def mapper():
+        return next((h for h in windows() if h not in before and "hortcut" in text(h)), None)
+    dialog = until(mapper)
+    u.PostMessageW(dialog, WM_CLOSE, 0, 0)
+    until(lambda: not u.IsWindow(dialog))
+    print("menu: empty selection warns, shortcut mapper opens")
+
+
+def check_file_picker(npp, server):
+    ids = npp.panel("NppAIChatRust")
+    clear(ids)
+    button = u.GetDlgItem(ids[0], IMAGE)
+    images = QA / "images"
+    images.mkdir(exist_ok=True)
+    png, jpg = b"\x89PNG\r\n\x1a\n0000", b"\xff\xd8\xff\xe00000"
+    for name, data in (("a.png", png), ("測試 b.jpg", jpg), ("c.png", png), ("d.png", png), ("bad.png", b"text")):
+        (images / name).write_bytes(data)
+
+    def pick(*names):
+        set_text(ids[STATUS], "")
+        u.PostMessageW(button, BM_CLICK, 0, 0)
+        dialog = npp.dialog("Attach up to 3 images")
+        time.sleep(0.5)
+        field = u.GetDlgItem(dialog, 0x47C) or u.GetDlgItem(dialog, 0x480)
+        value = str(images / names[0]) if len(names) == 1 else " ".join(f'"{images / n}"' for n in names)
+        set_text(field, value)
+        u.PostMessageW(u.GetDlgItem(dialog, IDOK), BM_CLICK, 0, 0)
+        until(lambda: not u.IsWindow(dialog))
+
+    pick("bad.png")
+    wait_status(ids, "Select a PNG or JPEG image.")
+    assert text(button) == "Add I&mage"
+    pick("a.png", "測試 b.jpg", "c.png", "d.png")
+    wait_status(ids, "Select up to 3 images.")
+    pick("a.png", "測試 b.jpg", "c.png")
+    wait_status(ids, "3 images attached.")
+    server.reply("ok")
+    send(ids, "")
+    wait_status(ids, "Ready.")
+    urls = [p["image_url"]["url"] for p in server.requests[-1][2]["messages"][-1]["content"]]
+    assert sorted(u_.split(";")[0] for u_ in urls) == ["data:image/jpeg", "data:image/png", "data:image/png"], urls
+    print("file picker: rejects non-images and a fourth file, sends PNG and JPEG")
+
+
+def check_both_plugins(npp, rust_server, cpp_server):
+    npp.run("NppAIChat", "Toggle AI Chat Panel")
+    cpp = npp.panel("NppAIChat")
+    cpp_server.reply("from cpp")
+    send(cpp, "hello cpp")
+    wait_status(cpp, "Ready.")
+    npp.run("NppAIChatRust", "Toggle AI Chat Panel")
+    npp.run("NppAIChatRust", "Toggle AI Chat Panel")
+    rust = npp.panel("NppAIChatRust")
+    rust_server.reply("from rust")
+    send(rust, "hello rust")
+    wait_status(rust, "Ready.")
+    assert cpp_server.requests[-1][2]["model"] == "cpp-model"
+    assert rust_server.requests[-1][2]["model"] == "m2"
+    save_png(QA / "main.png", capture(npp.main))
+    print("both plugins: each panel talks to its own endpoint and model")
+
+
+def check_restart_and_close_while_streaming(server):
+    npp = Notepad()
+    try:
+        npp.run("NppAIChatRust", "Toggle AI Chat Panel")
+        ids = npp.panel("NppAIChatRust")
+        requests = len(server.requests)
+        server.reply("slow ", "slow ", "slow ", "slow ", delay=2)
+        send(ids, "after restart")
+        until(lambda: len(server.requests) > requests)
+        payload = server.requests[-1][2]
+        assert payload["model"] == "m2" and payload["messages"][0]["content"] == PROMPT, payload["messages"][0]
+        time.sleep(2.5)
+        npp.close()
+        print("restart keeps settings; closing mid-stream exits cleanly")
+    finally:
+        npp.kill()
+
+
 def check_dark_mode(server):
     config = QA / "config.xml"
     xml = config.read_text(encoding="utf-8")
@@ -547,6 +703,10 @@ def check_dark_mode(server):
 def main():
     build_portable()
     server = MockServer()
+    # The C++ plugin cannot parse a port and rejects an empty key, so it needs port 80.
+    cpp_server = MockServer(80)
+    (QA / "plugins/Config/NppAIChat.ini").write_text(
+        "[NppAIChat]\nEndpoint=http://127.0.0.1/v1\nModel=cpp-model\nApiKey=mock\n")
     npp = Notepad()
     try:
         check_skeleton(npp)
@@ -554,8 +714,14 @@ def main():
         check_chat(npp, server)
         check_bubbles(npp, server)
         check_images(npp, server)
+        check_file_picker(npp, server)
+        check_clear_while_streaming(npp, server)
+        check_big5(npp, server)
+        check_menu_commands(npp)
+        check_both_plugins(npp, server, cpp_server)
         npp.close()
         print("Notepad++ closed cleanly")
+        check_restart_and_close_while_streaming(server)
         check_dark_mode(server)
     finally:
         npp.kill()

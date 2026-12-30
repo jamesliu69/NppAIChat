@@ -135,6 +135,45 @@ Open `NppAIChat.sln`, set configuration to **Release x64**, and build.
 The plugin DLL is output to `build\x64\Release\NppAIChat.dll`.
 To verify the version, open the DLL's **Properties → Details** and check **File version**.
 
+## Rust version
+
+`NppAIChatRust` is the same plugin written in Rust. It can be installed next to the C++ plugin: each has its own menu, toolbar button, panel, shortcut and settings.
+
+| | C++ version | Rust version |
+|---|---|---|
+| Plugin name | `NppAIChat` | `NppAIChatRust` |
+| Default shortcut | **Ctrl+Shift+F12** | **Ctrl+Shift+F11** |
+| Settings file | `NppAIChat.ini` | `NppAIChatRust.ini` |
+
+The Rust version also differs in these ways:
+
+- Settings apply as soon as you save them, without restarting Notepad++.
+- The API key may be empty, for local servers such as Ollama.
+- A port in the endpoint URL, such as `http://localhost:11434`, is honoured.
+- Temperature accepts decimals.
+- Documents that are not UTF-8 (for example Big5) send and insert text correctly.
+
+### Build
+
+Requires x64 Windows, Rust with the `x86_64-pc-windows-gnu` toolchain as the default, and MinGW `windres` on `PATH`. Visual Studio is not needed.
+
+```
+cargo build --release --manifest-path rust/Cargo.toml
+```
+
+The plugin DLL is output to `rust\target\release\NppAIChatRust.dll`.
+
+### Install
+
+1. Close Notepad++.
+2. Copy the DLL into its own plugin folder. The folder name must match the DLL name:
+   ```
+   Notepad++\plugins\NppAIChatRust\NppAIChatRust.dll
+   ```
+3. Restart Notepad++. Click the chat bubble in the toolbar or choose **Plugins → NppAIChatRust → Toggle AI Chat Panel**.
+
+Configure it from **Plugins → NppAIChatRust → Configure**.
+
 ## Contributing
 
 **Issues** — Found a bug or have a suggestion? Open an [issue](https://github.com/isaacjuan/NppAIChat/issues). Comments from users are welcome.
