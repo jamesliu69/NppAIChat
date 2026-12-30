@@ -16,7 +16,8 @@ impl Default for Config {
             api_key: String::new(),
             system_prompt: "You are a helpful assistant. Always respond in the same language as the user's input.".into(),
             temperature: 0.7,
-            max_tokens: 4096,
+            // Reasoning models spend hidden tokens from this budget too.
+            max_tokens: 16384,
         }
     }
 }
@@ -60,11 +61,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_cpp_source() {
+    fn defaults_match_cpp_source_except_max_tokens() {
         let c = Config::default();
         assert_eq!((c.endpoint.as_str(), c.model.as_str(), c.api_key.as_str()), ("https://api.openai.com/v1", "gpt-4o-mini", ""));
         assert_eq!(c.system_prompt, "You are a helpful assistant. Always respond in the same language as the user's input.");
-        assert_eq!((c.temperature, c.max_tokens), (0.7, 4096));
+        assert_eq!((c.temperature, c.max_tokens), (0.7, 16384));
     }
 
     #[test]

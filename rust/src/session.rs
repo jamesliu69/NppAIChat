@@ -1,10 +1,11 @@
 //! The conversation: what the API is told, and what the bubbles show.
 
+use crate::markdown::parse_from;
 use crate::request::Message;
 use crate::sse::StreamEvent;
 use std::sync::Arc;
 
-const TRUNCATED: &str = "\n\n*⚠ Response truncated (max_tokens limit reached). Increase in Config or split your request.*";
+const TRUNCATED: &str = "\n\n⚠ Response truncated (max_tokens limit reached). Increase in Config or split your request.";
 
 pub struct Attachment {
     pub name: String,
@@ -125,6 +126,12 @@ impl Session {
             error.unwrap_or_else(|| "[Connection error or empty response]".to_owned())
         } else {
             let mut shown = reply.text.clone();
+            // A notice appended inside an open ``` block would be drawn as code.
+            let mut in_code = false;
+            parse_from(&reply.text, &mut in_code);
+            if in_code && (reply.truncated || error.is_some()) {
+                shown.push_str("\n```");
+            }
             if reply.truncated {
                 shown.push_str(TRUNCATED);
             }
@@ -168,7 +175,7 @@ impl Session {
 mod tests {
     use super::*;
 
-    const WARNING: &str = "\n\n*⚠ Response truncated (max_tokens limit reached). Increase in Config or split your request.*";
+    const WARNING: &str = "\n\n⚠ Response truncated (max_tokens limit reached). Increase in Config or split your request.";
 
     fn image() -> Attachment {
         Attachment { name: "a.png".into(), data_url: "data:x".into() }
@@ -221,6 +228,21 @@ mod tests {
         assert!(!s.has_response());
         let (_, m) = s.start("again", None, vec![], "").unwrap();
         assert_eq!(m.len(), 1);
+    }
+
+    #[test]
+    fn a_reply_cut_inside_a_code_block_keeps_the_notice_outside_it() {
+        for (end, notice) in [(StreamEvent::Done, WARNING), (StreamEvent::Error("boom".into()), "\n\nboom")] {
+            let mut s = Session::default();
+            let (id, _) = s.start("a", None, vec![], "").unwrap();
+            s.apply(id, StreamEvent::Content("```\ncode".into()));
+            if notice == WARNING {
+                s.apply(id, StreamEvent::Truncated);
+            }
+            s.apply(id, end);
+            assert_eq!(s.bubbles()[1].text, format!("```\ncode\n```{notice}"));
+            assert_eq!(s.last_response(), Some("```\ncode"));
+        }
     }
 
     #[test]
