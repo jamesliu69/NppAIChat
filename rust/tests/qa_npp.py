@@ -32,6 +32,7 @@ CLEAR, IMAGE, WM_KEYDOWN, VK_RETURN = 1004, 1007, 0x100, 0x0D
 WM_PASTE, SCI_GOTOPOS = 0x302, 2025
 WM_CHAR, SCI_CLEARALL, SCI_SETCODEPAGE = 0x102, 2004, 2037
 SCI_GETLENGTH, SCI_GETCHARAT, SCI_SELECTALL = 2006, 2007, 2013
+SCI_GETCURRENTPOS = 2008
 WM_CONTEXTMENU, WM_VSCROLL, WM_LBUTTONDBLCLK, VK_DOWN, VIEW_TEXT = 0x7B, 0x115, 0x203, 0x28, 1020
 SB_LINEUP, SB_LINEDOWN, SB_TOP = 0, 1, 6
 
@@ -550,6 +551,44 @@ def clear(ids):
     wait_status(ids, "Chat cleared.")
 
 
+def check_long_reply(npp, server):
+    """A long streamed reply must leave mouse and keyboard responsive and arrive whole."""
+    ids = npp.panel("NppAIChatRust")
+    clear(ids)
+    view = editor_text(npp)[0]
+    u.SendMessageW(view, SCI_CLEARALL, 0, 0)
+    for _ in range(60):
+        u.SendMessageW(view, WM_CHAR, ord("x"), 1)
+    chunks = [("字" if i % 40 else "\n") for i in range(1, 3001)]
+    server.reply(*chunks, delay=0.005)
+    send(ids, "long")
+    start, worst, position = time.time(), 0.0, 0
+    while text(ids[STATUS]) != "Ready.":
+        assert time.time() - start < 30, f"still streaming after 30s, worst stall {worst:.2f}s"
+        # A posted message waits behind every queued chat event, as mouse and keys do.
+        position = position % 50 + 1
+        posted = time.time()
+        u.PostMessageW(view, SCI_GOTOPOS, position, 0)
+        until(lambda: u.SendMessageW(view, SCI_GETCURRENTPOS, 0, 0) == position, 30)
+        worst = max(worst, time.time() - posted)
+        time.sleep(0.1)
+    done = time.time() - start
+
+    chat = ids[CHAT]
+    started = time.time()
+    for i in range(40):
+        u.SendMessageW(chat, WM_VSCROLL, SB_LINEUP if i < 20 else SB_LINEDOWN, 0)
+        u.RedrawWindow(chat, None, None, 0x1 | 0x100)
+    scroll = (time.time() - started) / 40
+
+    numbers = f"done in {done:.1f}s, worst stall {worst:.2f}s, scroll step {scroll * 1000:.0f}ms"
+    assert worst < 0.5 and scroll < 0.03, numbers
+    shown, expected = bubble_text(npp, ids, 65).replace("\r\n", "\n"), "".join(chunks)
+    assert shown == expected, f"{len(shown)} of {len(expected)} chars shown"
+    u.SendMessageW(view, SCI_CLEARALL, 0, 0)
+    print(f"long reply: {numbers}, all text kept")
+
+
 def check_clear_while_streaming(npp, server):
     ids = npp.panel("NppAIChatRust")
     clear(ids)
@@ -715,6 +754,7 @@ def main():
         check_bubbles(npp, server)
         check_images(npp, server)
         check_file_picker(npp, server)
+        check_long_reply(npp, server)
         check_clear_while_streaming(npp, server)
         check_big5(npp, server)
         check_menu_commands(npp)

@@ -1,7 +1,7 @@
 //! Line breaking for reply bubbles, with the measuring left to the caller.
 //! Follows the second half of `LayoutChatMarkdown` in `src/ChatMarkdown.h`.
 
-use crate::markdown::Block;
+use crate::markdown::{parse_from, Block};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Style {
@@ -10,13 +10,14 @@ pub struct Style {
     pub heading: bool,
 }
 
+#[derive(Debug)]
 pub struct Run {
     pub text: String,
     pub style: Style,
     pub width: i32,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Line {
     pub runs: Vec<Run>,
     pub indent: i32,
@@ -125,6 +126,37 @@ pub fn layout(blocks: &[Block], max_width: i32, measure: &mut dyn FnMut(&str, St
     lines
 }
 
+/// The lines of one reply, kept between refreshes. A finished source line never
+/// changes as text streams in, so only the unfinished one is laid out again.
+// shortcut: one paragraph with no newline is still laid out whole on each redraw (0.5s at
+// 3,000 CJK characters); cache character widths if that starts to matter.
+#[derive(Default)]
+pub struct Document {
+    pub lines: Vec<Line>,
+    width: i32,
+    /// The source through its last newline, and what it produced.
+    done: String,
+    done_lines: usize,
+    in_code: bool,
+}
+
+impl Document {
+    pub fn update(&mut self, text: &str, width: i32, measure: &mut dyn FnMut(&str, Style) -> i32) {
+        if width != self.width || !text.starts_with(&self.done) {
+            *self = Document { width, ..Document::default() };
+        }
+        self.lines.truncate(self.done_lines);
+        let fresh = &text[self.done.len()..];
+        if let Some(end) = fresh.rfind('\n') {
+            self.lines.extend(layout(&parse_from(&fresh[..end], &mut self.in_code), width, measure));
+            self.done_lines = self.lines.len();
+            self.done.push_str(&fresh[..=end]);
+        }
+        let mut in_code = self.in_code;
+        self.lines.extend(layout(&parse_from(&text[self.done.len()..], &mut in_code), width, measure));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,6 +181,44 @@ mod tests {
     fn list_continuation_is_indented() {
         let l = layout(&parse("- aaaa bbbb"), 70, &mut |t, _| t.chars().count() as i32 * 10);
         assert_eq!((l.len(), l[1].indent), (2, 30));
+    }
+
+    fn measure(t: &str, _: Style) -> i32 {
+        t.chars().count() as i32 * 10
+    }
+
+    #[test]
+    fn appending_matches_a_full_layout() {
+        let source = "# T\r\n- item one two\n```\ncode **x**\n```\n中文段落 and words\n\n**bold** tail\n";
+        for width in [40, 200] {
+            let mut document = Document::default();
+            for (start, c) in source.char_indices() {
+                let text = &source[..start + c.len_utf8()];
+                document.update(text, width, &mut measure);
+                let full = layout(&parse(text), width, &mut measure);
+                assert_eq!(format!("{:?}", document.lines), format!("{full:?}"), "{text:?}");
+            }
+            // A changed width or different text starts over.
+            for (text, width) in [(source, width + 30), ("other\ntext", width)] {
+                document.update(text, width, &mut measure);
+                let full = layout(&parse(text), width, &mut measure);
+                assert_eq!(format!("{:?}", document.lines), format!("{full:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn appending_measures_only_the_unfinished_line() {
+        let mut text = "word word\n".repeat(1000);
+        let mut document = Document::default();
+        document.update(&text, 200, &mut measure);
+        text.push_str("more");
+        let mut calls = 0;
+        document.update(&text, 200, &mut |t, s| {
+            calls += 1;
+            measure(t, s)
+        });
+        assert!(calls < 10, "{calls}");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering::Relaxed};
 use std::sync::Arc;
+use std::time::Duration;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
 use windows_sys::Win32::System::LibraryLoader::{
@@ -24,6 +25,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_CHAT_EVENT: u32 = WM_APP + 1;
 const THINK_TIMER: usize = 1001;
+const REDRAW_TIMER: usize = 1002;
+const REDRAW_MS: u32 = 100;
 const KEY_REPEAT: usize = 0x4000;
 
 static WINDOW: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
@@ -43,6 +46,7 @@ struct State {
     thinking: bool,
     dots: usize,
     dark: bool,
+    redraw_pending: bool,
 }
 
 thread_local! {
@@ -132,10 +136,16 @@ fn pin_module() {
     }
 }
 
-fn post(window: usize, id: u64, event: StreamEvent) {
+/// The queue holds 10,000 messages; a full one must delay the stream, not lose text.
+fn post(window: usize, id: u64, event: StreamEvent, cancel: &AtomicBool) {
+    let window = window as HWND;
     let payload = Box::into_raw(Box::new((id, event)));
-    if unsafe { PostMessageW(window as HWND, WM_CHAT_EVENT, 0, payload as LPARAM) } == 0 {
-        drop(unsafe { Box::from_raw(payload) });
+    while unsafe { PostMessageW(window, WM_CHAT_EVENT, 0, payload as LPARAM) } == 0 {
+        if cancel.load(Relaxed) || unsafe { IsWindow(window) } == 0 {
+            drop(unsafe { Box::from_raw(payload) });
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -189,11 +199,11 @@ fn on_send() {
     let target = window() as usize;
     let worker = std::thread::Builder::new().spawn(move || {
         let finished = guard(false, || {
-            send_chat(&config, &messages, &cancel, &mut |event| post(target, id, event));
+            send_chat(&config, &messages, &cancel, &mut |event| post(target, id, event, &cancel));
             true
         });
         if !finished {
-            post(target, id, StreamEvent::Error("Error: Failed to receive response".into()));
+            post(target, id, StreamEvent::Error("Error: Failed to receive response".into()), &cancel);
         }
     });
     if worker.is_err() {
@@ -210,7 +220,14 @@ fn on_event(id: u64, event: StreamEvent) {
     if has_text || applied == Applied::Finished {
         stop_thinking();
     }
-    refresh_chat(bubble_count().saturating_sub(1), false);
+    if applied == Applied::Updated {
+        // Redrawing for every delta starves the mouse and keyboard, so deltas are batched.
+        if !state(|s| std::mem::replace(&mut s.redraw_pending, true)) {
+            unsafe { SetTimer(window(), REDRAW_TIMER, REDRAW_MS, None) };
+        }
+        return;
+    }
+    redraw();
     if applied == Applied::Finished {
         let has_response = state(|s| {
             s.request = None;
@@ -222,6 +239,18 @@ fn on_event(id: u64, event: StreamEvent) {
         enable(IDC_CHAT_CLEAR, true);
         set_status(if has_response { "Ready." } else { "Request failed." });
     }
+}
+
+fn cancel_redraw() {
+    if state(|s| std::mem::take(&mut s.redraw_pending)) {
+        unsafe { KillTimer(window(), REDRAW_TIMER) };
+    }
+}
+
+/// Shows the reply as it stands now.
+fn redraw() {
+    cancel_redraw();
+    refresh_chat(bubble_count().saturating_sub(1), false);
 }
 
 fn cancel_request() {
@@ -295,6 +324,7 @@ fn try_paste_image() -> bool {
 
 fn on_clear() {
     cancel_request();
+    cancel_redraw();
     stop_thinking();
     state(|s| {
         s.session.clear();
@@ -403,8 +433,10 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                 0
             }
             WM_TIMER => {
-                if wparam == THINK_TIMER {
-                    on_timer();
+                match wparam {
+                    THINK_TIMER => on_timer(),
+                    REDRAW_TIMER => redraw(),
+                    _ => {}
                 }
                 0
             }
@@ -499,4 +531,41 @@ pub fn send_selection() {
     }
     state(|s| s.selected = Some(selection));
     show();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn full_message_queue_delays_events_instead_of_dropping_them() {
+        const COUNT: u64 = 12_000; // more than the 10,000 a thread's queue holds
+        let class = wide("STATIC");
+        let window = unsafe {
+            CreateWindowExW(0, class.as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), null_mut(), null())
+        };
+        assert!(!window.is_null());
+        let target = window as usize;
+        let worker = std::thread::spawn(move || {
+            let cancel = AtomicBool::new(false);
+            for id in 0..COUNT {
+                post(target, id, StreamEvent::Done, &cancel);
+            }
+        });
+        std::thread::sleep(Duration::from_millis(200)); // a busy UI thread
+        let (mut received, deadline) = (0, Instant::now() + Duration::from_secs(5));
+        let mut message: MSG = unsafe { std::mem::zeroed() };
+        while received < COUNT && Instant::now() < deadline {
+            if unsafe { PeekMessageW(&mut message, window, WM_CHAT_EVENT, WM_CHAT_EVENT, PM_REMOVE) } != 0 {
+                drop(unsafe { Box::from_raw(message.lParam as *mut (u64, StreamEvent)) });
+                received += 1;
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        worker.join().unwrap();
+        assert_eq!(received, COUNT);
+        unsafe { DestroyWindow(window) };
+    }
 }

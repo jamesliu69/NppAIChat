@@ -16,17 +16,22 @@ pub struct Block {
     pub heading: bool,
 }
 
+#[cfg(test)]
 pub fn parse(text: &str) -> Vec<Block> {
+    parse_from(text, &mut false)
+}
+
+/// `in_code` carries an open ``` fence into the text and out of it.
+pub fn parse_from(text: &str, in_code: &mut bool) -> Vec<Block> {
     let mut blocks = Vec::new();
-    let mut in_code = false;
     for line in text.split('\n') {
         let mut line = line.strip_suffix('\r').unwrap_or(line);
         if line.starts_with("```") {
-            in_code = !in_code;
+            *in_code = !*in_code;
             continue;
         }
-        let mut block = Block { prefix: None, spans: Vec::new(), code_block: in_code, heading: false };
-        if !in_code {
+        let mut block = Block { prefix: None, spans: Vec::new(), code_block: *in_code, heading: false };
+        if !*in_code {
             let hashes = line.bytes().take(6).take_while(|&b| b == b'#').count();
             if hashes > 0 && line[hashes..].starts_with(' ') {
                 block.heading = true;
@@ -41,7 +46,7 @@ pub fn parse(text: &str) -> Vec<Block> {
                 line = &line[digits + 2..];
             }
         }
-        block.spans = spans(line, in_code);
+        block.spans = spans(line, *in_code);
         blocks.push(block);
     }
     blocks

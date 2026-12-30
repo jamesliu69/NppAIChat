@@ -3,8 +3,7 @@
 
 use crate::chat_dlg::{set_status, with_view};
 use crate::ffi::{guard, wide};
-use crate::layout::{layout, Line, Style};
-use crate::markdown::parse;
+use crate::layout::{Document, Line, Style};
 use crate::plugin::instance;
 use crate::sdk::*;
 use crate::session::{Bubble, Role};
@@ -32,6 +31,8 @@ const WHEEL_PAGESCROLL: u32 = u32::MAX;
 struct View {
     /// Bottom edge of each bubble, in content coordinates.
     bottoms: Vec<i32>,
+    /// Laid-out reply lines, one entry per bubble.
+    documents: Vec<Document>,
     position: i32,
     limit: i32,
 }
@@ -121,35 +122,55 @@ impl Drop for Fonts {
     }
 }
 
-/// Draws the reply when `colors` is given; returns its height either way.
-fn markdown(dc: HDC, area: RECT, text: &str, dark: Option<bool>) -> i32 {
+/// A line's text height and how far it moves down the next one. A blank line draws nothing.
+fn advance(line: &Line, body: i32, heading: i32) -> (Option<i32>, i32) {
+    if !line.code_block && line.runs.is_empty() {
+        return (None, body / 2);
+    }
+    let height = if line.heading { heading } else { body };
+    (Some(height), height + if line.code_block { 2 } else if line.heading { 3 } else { 0 })
+}
+
+/// Brings `document` up to date with `text` and returns the height it needs.
+fn measure_markdown(dc: HDC, document: &mut Document, width: i32, text: &str) -> i32 {
+    let saved = unsafe { SaveDC(dc) };
+    let height = {
+        let mut fonts = Fonts::new(dc);
+        document.update(text, width, &mut |t, style| fonts.measure(t, style));
+        let (body, heading) = (fonts.line_height(false), fonts.line_height(true));
+        document.lines.iter().map(|line| advance(line, body, heading).1).sum()
+    };
+    unsafe { RestoreDC(dc, saved) };
+    height
+}
+
+/// Draws the lines that fall between the top of the view and `view_bottom`.
+fn draw_markdown(dc: HDC, area: RECT, document: &Document, dark: bool, view_bottom: i32) {
     let saved = unsafe { SaveDC(dc) };
     let base_color = unsafe { GetTextColor(dc) };
-    let mut y = area.top;
     {
         let mut fonts = Fonts::new(dc);
-        let width = (area.right - area.left).max(1);
-        let lines: Vec<Line> = layout(&parse(text), width, &mut |t, style| fonts.measure(t, style));
-        let body = fonts.line_height(false);
-        let heading = fonts.line_height(true);
-        for line in &lines {
-            if !line.code_block && line.runs.is_empty() {
-                y += body / 2;
-                continue;
+        let (body, heading) = (fonts.line_height(false), fonts.line_height(true));
+        let mut y = area.top;
+        for line in &document.lines {
+            if y >= view_bottom {
+                break;
             }
-            let height = if line.heading { heading } else { body };
-            if let Some(dark) = dark {
+            let (height, step) = advance(line, body, heading);
+            if let Some(height) = height.filter(|height| y + height + 2 > 0) {
                 let clip = RECT { left: area.left, top: y, right: area.right, bottom: y + height + 2 };
                 unsafe {
                     if line.code_block {
                         fill(dc, &clip, if dark { rgb(48, 52, 60) } else { rgb(238, 240, 243) });
                     }
                     let mut x = area.left + line.indent;
-                    for run in &line.runs {
-                        fonts.select(run.style);
+                    // One call per style: a call per CJK character is slow.
+                    for runs in line.runs.chunk_by(|a, b| a.style == b.style) {
+                        let style = runs[0].style;
+                        fonts.select(style);
                         SetTextColor(
                             dc,
-                            if !run.style.code {
+                            if !style.code {
                                 base_color
                             } else if dark {
                                 rgb(190, 210, 235)
@@ -157,7 +178,7 @@ fn markdown(dc: HDC, area: RECT, text: &str, dark: Option<bool>) -> i32 {
                                 rgb(75, 90, 115)
                             },
                         );
-                        let text: Vec<u16> = run.text.encode_utf16().collect();
+                        let text: Vec<u16> = runs.iter().flat_map(|run| run.text.encode_utf16()).collect();
                         ExtTextOutW(
                             dc,
                             x,
@@ -168,15 +189,14 @@ fn markdown(dc: HDC, area: RECT, text: &str, dark: Option<bool>) -> i32 {
                             text.len() as u32,
                             null(),
                         );
-                        x += run.width;
+                        x += runs.iter().map(|run| run.width).sum::<i32>();
                     }
                 }
             }
-            y += height + if line.code_block { 2 } else if line.heading { 3 } else { 0 };
+            y += step;
         }
     }
     unsafe { RestoreDC(dc, saved) };
-    y - area.top
 }
 
 fn plain(dc: HDC, area: &mut RECT, text: &str, flags: u32) -> i32 {
@@ -197,16 +217,16 @@ fn fill(dc: HDC, area: &RECT, color: COLORREF) {
     }
 }
 
-fn bubble_height(dc: HDC, bubble: &Bubble, width: i32) -> i32 {
+fn bubble_height(dc: HDC, bubble: &Bubble, document: &mut Document, width: i32) -> i32 {
     let mut area = RECT { left: 0, top: 0, right: (width - 2 * (MARGIN + PAD_X)).max(1), bottom: 0 };
     let height = match bubble.role {
         Role::User => plain(dc, &mut area, &bubble.text, DT_CALCRECT),
-        Role::Assistant => markdown(dc, area, &bubble.text, None),
+        Role::Assistant => measure_markdown(dc, document, area.right, &bubble.text),
     };
     (height + 2 * (PAD_Y + 4)).max(50)
 }
 
-fn draw_bubble(dc: HDC, area: RECT, bubble: &Bubble, dark: bool) {
+fn draw_bubble(dc: HDC, area: RECT, bubble: &Bubble, document: &Document, dark: bool, view_bottom: i32) {
     let user = bubble.role == Role::User;
     let fill_color = match (user, dark) {
         (true, true) => rgb(0x25, 0x33, 0x41),
@@ -246,7 +266,7 @@ fn draw_bubble(dc: HDC, area: RECT, bubble: &Bubble, dark: bool) {
     if user {
         plain(dc, &mut text, &bubble.text, 0);
     } else {
-        markdown(dc, text, &bubble.text, Some(dark));
+        draw_markdown(dc, text, document, dark, view_bottom);
     }
 }
 
@@ -282,7 +302,8 @@ fn paint(list: HWND, dc: HDC) {
                         break;
                     }
                     let bottom = view.bottoms[index] - view.position;
-                    draw_bubble(target, RECT { left: 0, top, right: client.right, bottom }, bubble, dark);
+                    let area = RECT { left: 0, top, right: client.right, bottom };
+                    draw_bubble(target, area, bubble, &view.documents[index], dark, client.bottom);
                 }
             });
         });
@@ -307,9 +328,10 @@ pub fn refresh(list: HWND, first_changed: usize, follow_end: bool) {
             let at_end = follow_end || view.position == view.limit;
             let first = first_changed.min(view.bottoms.len()).min(bubbles.len());
             view.bottoms.truncate(first);
+            view.documents.resize_with(bubbles.len(), Document::default);
             let mut bottom = view.bottoms.last().copied().unwrap_or(0);
-            for bubble in &bubbles[first..] {
-                bottom += bubble_height(dc, bubble, client.right);
+            for (bubble, document) in bubbles.iter().zip(&mut view.documents).skip(first) {
+                bottom += bubble_height(dc, bubble, document, client.right);
                 view.bottoms.push(bottom);
             }
             view.limit = (bottom - client.bottom).max(0);
