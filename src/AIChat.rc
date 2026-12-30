@@ -22,8 +22,13 @@ BEGIN
         BEGIN
             VALUE "FileDescription", "AI Chat Plugin for Notepad++"
             VALUE "FileVersion", NPP_AICHAT_VERSION_TEXT
+#ifdef NPPAICHAT_RUST
+            VALUE "OriginalFilename", "NppAIChatRust.dll"
+            VALUE "ProductName", "NppAIChatRust"
+#else
             VALUE "OriginalFilename", "NppAIChat.dll"
             VALUE "ProductName", "NppAIChat"
+#endif
             VALUE "ProductVersion", NPP_AICHAT_VERSION_TEXT
         END
     END
@@ -75,7 +80,11 @@ END
 
 IDD_AICONFIG_DIALOG DIALOGEX 0, 0, 400, 380
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+#ifdef NPPAICHAT_RUST
+CAPTION "AI Chat Configuration (Rust)"
+#else
 CAPTION "AI Chat Configuration"
+#endif
 FONT 9, "Segoe UI", 0, 0
 BEGIN
     LTEXT       "API Endpoint:", -1, 10, 10, 120, 10
@@ -95,8 +104,13 @@ BEGIN
                 ES_MULTILINE | WS_VSCROLL | ES_AUTOVSCROLL
 
     LTEXT       "Temperature (0.0-2.0):", -1, 10, 216, 120, 10
+#ifdef NPPAICHAT_RUST
+    EDITTEXT    IDC_CFG_TEMPERATURE, 10, 228, 60, 14,
+                ES_AUTOHSCROLL
+#else
     EDITTEXT    IDC_CFG_TEMPERATURE, 10, 228, 60, 14,
                 ES_AUTOHSCROLL | ES_NUMBER
+#endif
 
     LTEXT       "Max Tokens:", -1, 10, 250, 120, 10
     EDITTEXT    IDC_CFG_MAXTOKENS, 10, 262, 80, 14,
@@ -105,3 +119,8 @@ BEGIN
     PUSHBUTTON  "OK", IDOK, 230, 340, 70, 24
     PUSHBUTTON  "Cancel", IDCANCEL, 310, 340, 70, 24
 END
+
+// MSBuild embeds the C++ manifest itself; the Rust build does it here.
+#ifdef NPPAICHAT_RUST
+2 24 "AIChat.manifest"
+#endif
