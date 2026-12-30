@@ -8,10 +8,13 @@ from ctypes import wintypes as w
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import shutil
+import struct
 import subprocess
 import threading
 import time
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 QA = ROOT / "build/qa-rust"
@@ -27,6 +30,8 @@ ENDPOINT, MODEL, APIKEY, SYSPROMPT, TEMPERATURE = 1010, 1011, 1012, 1013, 1014
 BM_CLICK, WM_SETTEXT, WM_GETTEXT, GWL_STYLE, ES_NUMBER, IDOK = 0xF5, 0xC, 0xD, -16, 0x2000, 1
 CLEAR, IMAGE, WM_KEYDOWN, VK_RETURN = 1004, 1007, 0x100, 0x0D
 SCI_GETLENGTH, SCI_GETCHARAT, SCI_SELECTALL = 2006, 2007, 2013
+WM_CONTEXTMENU, WM_VSCROLL, WM_LBUTTONDBLCLK, VK_DOWN, VIEW_TEXT = 0x7B, 0x115, 0x203, 0x28, 1020
+SB_LINEUP, SB_LINEDOWN, SB_TOP = 0, 1, 6
 
 u = c.WinDLL("user32", use_last_error=True)
 k = c.WinDLL("kernel32", use_last_error=True)
@@ -272,9 +277,14 @@ def editor_text(npp):
     return view, bytes(u.SendMessageW(view, SCI_GETCHARAT, i, 0) & 0xFF for i in range(length)).decode()
 
 
-def send(ids, prompt):
+def send(ids, prompt, enter=False):
+    # A status left from the previous turn must not satisfy the next wait.
+    set_text(ids[STATUS], "")
     set_text(ids[INPUT], prompt)
-    u.PostMessageW(ids[SEND], BM_CLICK, 0, 0)
+    if enter:
+        u.PostMessageW(ids[INPUT], WM_KEYDOWN, VK_RETURN, 0x001C0001)
+    else:
+        u.PostMessageW(ids[SEND], BM_CLICK, 0, 0)
 
 
 def wait_status(ids, expected):
@@ -299,8 +309,7 @@ def check_chat(npp, server):
     assert payload["messages"][0] == {"role": "system", "content": "be brief"}
 
     server.reply("Verified ", "回覆")
-    set_text(ids[INPUT], "second")
-    u.PostMessageW(ids[INPUT], WM_KEYDOWN, VK_RETURN, 0x001C0001)
+    send(ids, "second", enter=True)
     wait_status(ids, "Ready.")
     assert u.IsWindowEnabled(ids[INSERT]) and text(ids[INPUT]) == ""
     u.PostMessageW(ids[INSERT], BM_CLICK, 0, 0)
@@ -320,6 +329,170 @@ def check_chat(npp, server):
     print("chat: error status, Enter to send, streaming, insert, live settings, selection context, clear")
 
 
+g = c.WinDLL("gdi32", use_last_error=True)
+u.GetDC.restype = w.HDC
+u.GetDC.argtypes = (w.HWND,)
+u.ReleaseDC.argtypes = (w.HWND, w.HDC)
+u.PrintWindow.argtypes = (w.HWND, w.HDC, w.UINT)
+u.GetClientRect.argtypes = (w.HWND, c.POINTER(w.RECT))
+u.RedrawWindow.argtypes = (w.HWND, c.c_void_p, w.HRGN, w.UINT)
+u.GetGuiResources.argtypes = (w.HANDLE, w.DWORD)
+u.GetClipboardData.restype = w.HANDLE
+u.SetClipboardData.argtypes = (w.UINT, w.HANDLE)
+g.CreateCompatibleDC.restype = w.HDC
+g.CreateCompatibleDC.argtypes = (w.HDC,)
+g.CreateCompatibleBitmap.restype = w.HBITMAP
+g.CreateCompatibleBitmap.argtypes = (w.HDC, c.c_int, c.c_int)
+g.SelectObject.restype = w.HGDIOBJ
+g.SelectObject.argtypes = (w.HDC, w.HGDIOBJ)
+g.DeleteObject.argtypes = (w.HGDIOBJ,)
+g.DeleteDC.argtypes = (w.HDC,)
+g.GetDIBits.argtypes = (w.HDC, w.HBITMAP, w.UINT, w.UINT, c.c_void_p, c.c_void_p, w.UINT)
+k.GlobalAlloc.restype = k.GlobalLock.restype = c.c_void_p
+k.GlobalAlloc.argtypes = (w.UINT, c.c_size_t)
+k.GlobalLock.argtypes = k.GlobalUnlock.argtypes = (c.c_void_p,)
+
+
+def capture(hwnd):
+    """The window's client pixels as (width, height, BGRA bytes)."""
+    rect = w.RECT()
+    u.GetClientRect(hwnd, c.byref(rect))
+    width, height = rect.right, rect.bottom
+    screen = u.GetDC(None)
+    memory = g.CreateCompatibleDC(screen)
+    bitmap = g.CreateCompatibleBitmap(screen, width, height)
+    previous = g.SelectObject(memory, bitmap)
+    u.PrintWindow(hwnd, memory, 1)
+    g.SelectObject(memory, previous)
+    header = c.create_string_buffer(struct.pack("<IiiHHIIiiII", 40, width, -height, 1, 32, 0, 0, 0, 0, 0, 0), 44)
+    pixels = c.create_string_buffer(width * height * 4)
+    g.GetDIBits(memory, bitmap, 0, height, pixels, header, 0)
+    g.DeleteObject(bitmap)
+    g.DeleteDC(memory)
+    u.ReleaseDC(None, screen)
+    return width, height, pixels.raw
+
+
+def capture_child(parent, child):
+    """A child's client area cut out of the parent: PrintWindow on a STATIC alone comes back black."""
+    width, _, pixels = capture(parent)
+    origin, corner, size = w.POINT(), w.POINT(), w.RECT()
+    u.ClientToScreen(parent, c.byref(origin))
+    u.ClientToScreen(child, c.byref(corner))
+    u.GetClientRect(child, c.byref(size))
+    x, y = corner.x - origin.x, corner.y - origin.y
+    rows = [pixels[(row * width + x) * 4:(row * width + x + size.right) * 4] for row in range(y, y + size.bottom)]
+    return size.right, size.bottom, b"".join(rows)
+
+
+def save_png(path, image):
+    width, height, bgra = image
+    rows = b"".join(
+        b"\0" + b"".join(bgra[i + 2:i + 3] + bgra[i + 1:i + 2] + bgra[i:i + 1]
+                         for i in range(y * width * 4, (y + 1) * width * 4, 4))
+        for y in range(height))
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def clipboard_text(replace=None):
+    until(lambda: u.OpenClipboard(None))
+    try:
+        if replace is not None:
+            u.EmptyClipboard()
+            data = (replace + "\0").encode("utf-16le")
+            handle = k.GlobalAlloc(2, len(data))
+            c.memmove(k.GlobalLock(handle), data, len(data))
+            k.GlobalUnlock(handle)
+            u.SetClipboardData(13, handle)
+            return replace
+        handle = u.GetClipboardData(13)
+        if not handle:
+            return ""
+        value = c.wstring_at(k.GlobalLock(handle))
+        k.GlobalUnlock(handle)
+        return value
+    finally:
+        u.CloseClipboard()
+
+
+MARKDOWN = ("# 標題 Heading\n\n一般文字 **粗體** 和 `inline code`，加上 emoji 😀。\n"
+            "- 清單項目很長很長很長很長很長很長很長很長很長很長很長很長，需要換行並縮排\n2. second item\n"
+            "```\nfn main() {\n    println!(\"hi\");\n}\n```\n" + "https://example.com/" + "a" * 120)
+
+
+def show_markdown(npp, server):
+    ids = npp.panel("NppAIChatRust")
+    server.reply(MARKDOWN)
+    send(ids, "使用者的問題 user question")
+    wait_status(ids, "Ready.")
+    return ids
+
+
+def check_bubbles(npp, server):
+    ids = show_markdown(npp, server)
+    chat = ids[CHAT]
+    image = capture_child(ids[0], chat)
+    colors = {image[2][i:i + 3] for i in range(0, len(image[2]), 4)}
+    assert len(colors) > 10, f"chat view looks blank: {len(colors)} colors"
+    save_png(QA / "chat-light.png", image)
+
+    u.SendMessageW(chat, WM_VSCROLL, SB_TOP, 0)
+    u.PostMessageW(chat, WM_LBUTTONDBLCLK, 1, (15 << 16) | 40)
+    dialog = npp.dialog("使用者的問題 user question")
+    assert text(u.GetDlgItem(dialog, VIEW_TEXT)) == "使用者的問題 user question"
+    u.PostMessageW(u.GetDlgItem(dialog, IDOK), BM_CLICK, 0, 0)
+    until(lambda: not u.IsWindow(dialog))
+
+    previous = clipboard_text()
+    try:
+        clipboard_text("sentinel")
+        rect = w.RECT()
+        u.GetWindowRect(chat, c.byref(rect))
+        u.PostMessageW(chat, WM_CONTEXTMENU, chat, ((rect.top + 15) << 16) | (rect.left + 40))
+        time.sleep(0.5)
+        u.PostMessageW(ids[0], WM_KEYDOWN, VK_DOWN, 0)
+        u.PostMessageW(ids[0], WM_KEYDOWN, VK_RETURN, 0)
+        wait_status(ids, "Message copied to clipboard.")
+        assert clipboard_text() == "使用者的問題 user question"
+    finally:
+        clipboard_text(previous)
+
+    process = w.HANDLE(int(npp.app._handle))
+    paint = lambda: u.RedrawWindow(chat, None, None, 0x1 | 0x100)
+    paint()
+    before = u.GetGuiResources(process, 0)
+    for i in range(200):
+        u.SendMessageW(chat, WM_VSCROLL, SB_LINEUP if i % 40 < 20 else SB_LINEDOWN, 0)
+        paint()
+    after = u.GetGuiResources(process, 0)
+    assert after - before <= 10, f"GDI objects {before} -> {after}"
+    print(f"bubbles: painted, open and copy work, GDI objects {before} -> {after}")
+
+
+def check_dark_mode(server):
+    config = QA / "config.xml"
+    xml = config.read_text(encoding="utf-8")
+    xml, count = re.subn(r'(<GUIConfig name="DarkMode" enable=)"no"', r'\1"yes"', xml)
+    assert count == 1, "config.xml has no DarkMode setting"
+    config.write_text(xml, encoding="utf-8")
+    npp = Notepad()
+    try:
+        npp.run("NppAIChatRust", "Toggle AI Chat Panel")
+        ids = show_markdown(npp, server)
+        image = capture_child(ids[0], ids[CHAT])
+        assert image[2][:3] == bytes([0x1E, 0x1E, 0x1E]), image[2][:3]
+        save_png(QA / "chat-dark.png", image)
+        npp.close()
+        print("dark mode: chat view follows Notepad++")
+    finally:
+        npp.kill()
+
+
 def main():
     build_portable()
     server = MockServer()
@@ -328,8 +501,10 @@ def main():
         check_skeleton(npp)
         check_settings(npp)
         check_chat(npp, server)
+        check_bubbles(npp, server)
         npp.close()
         print("Notepad++ closed cleanly")
+        check_dark_mode(server)
     finally:
         npp.kill()
 

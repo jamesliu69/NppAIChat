@@ -6,7 +6,7 @@ use crate::plugin::{config, instance, npp, PLUGIN_NAME};
 use crate::sdk::*;
 use crate::session::{Applied, Attachment, Bubble, Session};
 use crate::sse::StreamEvent;
-use crate::editor;
+use crate::{chat_view, editor};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -69,7 +69,7 @@ fn set_text(id: u32, text: &str) {
     unsafe { SetWindowTextW(item(id), wide(text).as_ptr()) };
 }
 
-fn set_status(text: &str) {
+pub fn set_status(text: &str) {
     set_text(IDC_STATUS_TEXT, text);
 }
 
@@ -81,7 +81,9 @@ fn notify_npp(message: u32, wparam: WPARAM, hwnd: HWND) {
     unsafe { SendMessageW(npp().npp, message, wparam, hwnd as LPARAM) };
 }
 
-fn refresh_chat(_first_changed: usize, _follow_end: bool) {}
+fn refresh_chat(first_changed: usize, follow_end: bool) {
+    chat_view::refresh(item(IDC_CHAT_EDIT), first_changed, follow_end);
+}
 
 fn bubble_count() -> usize {
     state(|s| s.session.bubbles().len())
@@ -312,6 +314,7 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             WM_INITDIALOG => {
                 WINDOW.store(hwnd, Relaxed);
                 SetWindowSubclass(item(IDC_CHAT_INPUT), Some(input_proc), 0, 0);
+                chat_view::attach(item(IDC_CHAT_EDIT));
                 notify_npp(NPPM_MODELESSDIALOG, MODELESSDIALOGADD, hwnd);
                 enable(IDC_CHAT_INSERT, false);
                 set_status("Ready.");
@@ -368,6 +371,7 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                 stop_thinking();
                 notify_npp(NPPM_MODELESSDIALOG, MODELESSDIALOGREMOVE, hwnd);
                 RemoveWindowSubclass(item(IDC_CHAT_INPUT), Some(input_proc), 0);
+                chat_view::detach(item(IDC_CHAT_EDIT));
                 WINDOW.store(null_mut(), Relaxed);
                 0
             }
