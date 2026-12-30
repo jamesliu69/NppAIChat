@@ -1,10 +1,11 @@
 //! The DLL entry point and the six functions Notepad++ looks up.
 
 use crate::config::Config;
-use crate::ffi::{guard, wide};
+use crate::ffi::{from_wide, guard, wide};
 use crate::sdk::*;
-use crate::{chat_dlg, config_dlg};
+use crate::{chat_dlg, config_dlg, ini};
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering::Relaxed};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -51,6 +52,14 @@ pub fn set_config(config: Config) {
     *CONFIG.lock().unwrap_or_else(PoisonError::into_inner) = Some(config);
 }
 
+pub fn ini_path() -> PathBuf {
+    let mut directory = [0u16; 260];
+    unsafe {
+        SendMessageW(npp().npp, NPPM_GETPLUGINSCONFIGDIR, directory.len(), directory.as_mut_ptr() as LPARAM);
+    }
+    PathBuf::from(from_wide(&directory)).join("NppAIChatRust.ini")
+}
+
 #[no_mangle]
 pub extern "system" fn DllMain(module: HINSTANCE, reason: u32, _reserved: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
@@ -66,6 +75,7 @@ pub extern "C" fn setInfo(data: NppData) {
         NPP[0].store(data.npp, Relaxed);
         NPP[1].store(data.scintilla_main, Relaxed);
         NPP[2].store(data.scintilla_second, Relaxed);
+        set_config(ini::load_from(&ini_path()));
         chat_dlg::create();
     })
 }
@@ -170,6 +180,9 @@ pub extern "C" fn beNotified(notification: *const NotifyHeader) {
             NPPN_TBMODIFICATION => add_toolbar_icon(),
             NPPN_READY => register_panel(),
             NPPN_DARKMODECHANGED => chat_dlg::on_dark_mode_changed(),
+            NPPN_SHUTDOWN => {
+                ini::save_to(&ini_path(), &config());
+            }
             _ => {}
         }
     })

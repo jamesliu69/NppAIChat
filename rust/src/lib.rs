@@ -5,6 +5,7 @@ mod config;
 mod config_dlg;
 mod endpoint;
 mod ffi;
+mod ini;
 mod markdown;
 mod plugin;
 mod request;

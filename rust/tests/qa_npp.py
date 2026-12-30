@@ -20,6 +20,8 @@ DLLS = {
 
 WM_CLOSE, WM_COMMAND, GWLP_HINSTANCE, MF_BYPOSITION = 0x10, 0x111, -6, 0x400
 CHAT, INPUT, SEND, INSERT, STATUS = 1001, 1002, 1003, 1005, 1006
+ENDPOINT, MODEL, APIKEY, SYSPROMPT, TEMPERATURE = 1010, 1011, 1012, 1013, 1014
+BM_CLICK, WM_SETTEXT, WM_GETTEXT, GWL_STYLE, ES_NUMBER, IDOK = 0xF5, 0xC, 0xD, -16, 0x2000, 1
 
 u = c.WinDLL("user32", use_last_error=True)
 k = c.WinDLL("kernel32", use_last_error=True)
@@ -38,6 +40,7 @@ u.GetDlgItem.argtypes = (w.HWND, c.c_int)
 u.SendMessageW.restype = c.c_ssize_t
 u.SendMessageW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
 u.PostMessageW.argtypes = (w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+u.GetWindowLongW.argtypes = (w.HWND, c.c_int)
 
 
 class ModuleEntry(c.Structure):
@@ -89,6 +92,17 @@ def commands(menu, path=()):
             yield from commands(sub, path + (label,))
         else:
             yield path + (label,), u.GetMenuItemID(menu, i), buffer.value
+
+
+def text(hwnd):
+    buffer = c.create_unicode_buffer(8192)
+    u.SendMessageW(hwnd, WM_GETTEXT, len(buffer), c.addressof(buffer))
+    return buffer.value
+
+
+def set_text(hwnd, value):
+    buffer = c.create_unicode_buffer(value)
+    u.SendMessageW(hwnd, WM_SETTEXT, 0, c.addressof(buffer))
 
 
 def build_portable():
@@ -152,6 +166,27 @@ class Notepad:
                     return {i: u.GetDlgItem(hwnd, i) for i in (CHAT, INPUT, SEND, INSERT, STATUS)} | {0: hwnd}
         return until(find)
 
+    def dialog(self, title):
+        def find():
+            for hwnd in windows():
+                pid = w.DWORD()
+                u.GetWindowThreadProcessId(hwnd, c.byref(pid))
+                if pid.value == self.app.pid and text(hwnd) == title:
+                    return hwnd
+        return until(find)
+
+    def configure(self, **fields):
+        """Fills the Rust settings dialog and presses OK."""
+        self.run("NppAIChatRust", "Configure AI...")
+        dialog = self.dialog("AI Chat Configuration (Rust)")
+        assert not u.GetWindowLongW(u.GetDlgItem(dialog, TEMPERATURE), GWL_STYLE) & ES_NUMBER
+        ids = {"endpoint": ENDPOINT, "model": MODEL, "api_key": APIKEY, "system_prompt": SYSPROMPT,
+               "temperature": TEMPERATURE}
+        for name, value in fields.items():
+            set_text(u.GetDlgItem(dialog, ids[name]), value)
+        u.PostMessageW(u.GetDlgItem(dialog, IDOK), BM_CLICK, 0, 0)
+        until(lambda: not u.IsWindow(dialog))
+
     def close(self):
         u.PostMessageW(self.main, WM_CLOSE, 0, 0)
         assert self.app.wait(timeout=15) == 0, f"Notepad++ exit code {self.app.returncode}"
@@ -175,11 +210,27 @@ def check_skeleton(npp):
     print("skeleton: both menus, both shortcuts, Rust panel opens")
 
 
+def read_ini():
+    path = QA / "plugins/Config/NppAIChatRust.ini"
+    return path.read_text(encoding="utf-16") if path.exists() else ""
+
+
+def check_settings(npp):
+    cpp_ini = QA / "plugins/Config/NppAIChat.ini"
+    before = cpp_ini.read_bytes() if cpp_ini.exists() else None
+    npp.configure(temperature="1.25", system_prompt="第一行\r\n第二行 😀")
+    saved = read_ini()
+    assert "Temperature=125" in saved and "第一行\\r\\n第二行 😀" in saved, saved
+    assert (cpp_ini.read_bytes() if cpp_ini.exists() else None) == before
+    print("settings: decimal temperature and multi-line prompt saved; C++ ini untouched")
+
+
 def main():
     build_portable()
     npp = Notepad()
     try:
         check_skeleton(npp)
+        check_settings(npp)
         npp.close()
         print("Notepad++ closed cleanly")
     finally:
