@@ -2,6 +2,7 @@
 
 use crate::ffi::{guard, wide, window_text};
 use crate::http::send_chat;
+use crate::image;
 use crate::plugin::{config, instance, npp, PLUGIN_NAME};
 use crate::sdk::*;
 use crate::session::{Applied, Attachment, Bubble, Session};
@@ -17,7 +18,7 @@ use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_SHIFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_INSERT, VK_SHIFT};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -229,6 +230,69 @@ fn cancel_request() {
     }
 }
 
+fn show_image_status() {
+    let status = state(|s| match &s.images[..] {
+        [only] => format!("Attached: {}", only.name),
+        images => format!("{} images attached.", images.len()),
+    });
+    set_text(IDC_CHAT_IMAGE, "&Remove");
+    set_status(&status);
+}
+
+/// "Add Image", or "Remove" once something is attached.
+fn on_image() {
+    if state(|s| s.session.is_streaming()) {
+        return;
+    }
+    let attached = state(|s| std::mem::take(&mut s.images)).len();
+    if attached > 0 {
+        set_text(IDC_CHAT_IMAGE, "Add I&mage");
+        set_status(if attached > 1 { "Images removed." } else { "Image removed." });
+        return;
+    }
+    let paths = match image::pick_files(window()) {
+        Ok(paths) if paths.is_empty() => return,
+        Ok(paths) => paths,
+        Err(error) => return set_status(&error),
+    };
+    // All or nothing, so a bad file never leaves a partial selection.
+    let mut images = Vec::new();
+    for path in &paths {
+        match image::load_file(path) {
+            Ok(image) => images.push(image),
+            Err(error) if paths.len() == 1 => return set_status(&error),
+            Err(error) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                return set_status(&format!("{name}\n{error}"));
+            }
+        }
+    }
+    state(|s| s.images = images);
+    show_image_status();
+}
+
+/// Returns false when the clipboard holds no image, so the edit control pastes text.
+fn try_paste_image() -> bool {
+    if !image::clipboard_has_image() {
+        return false;
+    }
+    let (streaming, attached) = state(|s| (s.session.is_streaming(), s.images.len()));
+    if streaming {
+        set_status("Wait for the current response before attaching images.");
+    } else if attached >= image::MAX_IMAGES {
+        set_status("Select up to 3 images.");
+    } else {
+        match image::paste(window()) {
+            Ok(image) => {
+                state(|s| s.images.push(image));
+                show_image_status();
+            }
+            Err(error) => set_status(&error),
+        }
+    }
+    true
+}
+
 fn on_clear() {
     cancel_request();
     stop_thinking();
@@ -293,6 +357,12 @@ unsafe extern "system" fn input_proc(
     _data: usize,
 ) -> LRESULT {
     guard(0, || unsafe {
+        let pasting = message == WM_PASTE
+            || (message == WM_CHAR && wparam == 0x16)
+            || (message == WM_KEYDOWN && wparam == usize::from(VK_INSERT) && GetKeyState(VK_SHIFT.into()) < 0);
+        if pasting && try_paste_image() {
+            return 0;
+        }
         if message == WM_CHAR
             && wparam == usize::from(b'\r')
             && GetKeyState(VK_SHIFT.into()) >= 0
@@ -343,6 +413,7 @@ unsafe extern "system" fn dialog_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
                     IDC_CHAT_SEND => on_send(),
                     IDC_CHAT_CLEAR => on_clear(),
                     IDC_CHAT_INSERT => on_insert(),
+                    IDC_CHAT_IMAGE => on_image(),
                     _ => {}
                 }
                 0

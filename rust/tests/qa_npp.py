@@ -29,6 +29,7 @@ CHAT, INPUT, SEND, INSERT, STATUS = 1001, 1002, 1003, 1005, 1006
 ENDPOINT, MODEL, APIKEY, SYSPROMPT, TEMPERATURE = 1010, 1011, 1012, 1013, 1014
 BM_CLICK, WM_SETTEXT, WM_GETTEXT, GWL_STYLE, ES_NUMBER, IDOK = 0xF5, 0xC, 0xD, -16, 0x2000, 1
 CLEAR, IMAGE, WM_KEYDOWN, VK_RETURN = 1004, 1007, 0x100, 0x0D
+WM_PASTE, SCI_GOTOPOS = 0x302, 2025
 SCI_GETLENGTH, SCI_GETCHARAT, SCI_SELECTALL = 2006, 2007, 2013
 WM_CONTEXTMENU, WM_VSCROLL, WM_LBUTTONDBLCLK, VK_DOWN, VIEW_TEXT = 0x7B, 0x115, 0x203, 0x28, 1020
 SB_LINEUP, SB_LINEDOWN, SB_TOP = 0, 1, 6
@@ -474,6 +475,56 @@ def check_bubbles(npp, server):
     print(f"bubbles: painted, open and copy work, GDI objects {before} -> {after}")
 
 
+def clipboard_bitmap():
+    g.CreateBitmap.restype = w.HBITMAP
+    g.CreateBitmap.argtypes = (c.c_int, c.c_int, w.UINT, w.UINT, c.c_void_p)
+    bitmap = g.CreateBitmap(4, 4, 1, 32, c.create_string_buffer(b"\x80" * 64, 64))
+    until(lambda: u.OpenClipboard(None))
+    u.EmptyClipboard()
+    u.SetClipboardData(2, bitmap)
+    u.CloseClipboard()
+
+
+def check_images(npp, server):
+    ids = npp.panel("NppAIChatRust")
+    button = u.GetDlgItem(ids[0], IMAGE)
+    u.PostMessageW(u.GetDlgItem(ids[0], CLEAR), BM_CLICK, 0, 0)
+    wait_status(ids, "Chat cleared.")
+    previous = clipboard_text()
+    try:
+        clipboard_text("plain paste")
+        set_text(ids[INPUT], "")
+        u.SendMessageW(ids[INPUT], WM_PASTE, 0, 0)
+        assert text(ids[INPUT]) == "plain paste"
+
+        clipboard_bitmap()
+        u.PostMessageW(ids[INPUT], WM_PASTE, 0, 0)
+        wait_status(ids, "Attached: Clipboard image.png")
+        assert text(button) == "&Remove"
+        u.PostMessageW(button, BM_CLICK, 0, 0)
+        wait_status(ids, "Image removed.")
+        assert text(button) == "Add I&mage"
+
+        for expected in ("Attached: Clipboard image.png", "2 images attached.", "3 images attached.",
+                         "Select up to 3 images."):
+            set_text(ids[STATUS], "")
+            u.PostMessageW(ids[INPUT], WM_PASTE, 0, 0)
+            wait_status(ids, expected)
+
+        u.SendMessageW(editor_text(npp)[0], SCI_GOTOPOS, 0, 0)
+        server.reply("I see three images")
+        send(ids, "what is this")
+        wait_status(ids, "Ready.")
+        parts = server.requests[-1][2]["messages"][-1]["content"]
+        assert parts[0] == {"type": "text", "text": "what is this"}, parts[0]
+        urls = [part["image_url"]["url"] for part in parts[1:]]
+        assert len(urls) == 3 and all(url.startswith("data:image/png;base64,iVBOR") for url in urls), urls[:1]
+        assert text(button) == "Add I&mage"
+    finally:
+        clipboard_text(previous)
+    print("images: paste, remove, three-image limit, sent as PNG data URLs; text paste unchanged")
+
+
 def check_dark_mode(server):
     config = QA / "config.xml"
     xml = config.read_text(encoding="utf-8")
@@ -502,6 +553,7 @@ def main():
         check_settings(npp)
         check_chat(npp, server)
         check_bubbles(npp, server)
+        check_images(npp, server)
         npp.close()
         print("Notepad++ closed cleanly")
         check_dark_mode(server)

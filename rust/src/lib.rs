@@ -8,6 +8,7 @@ mod editor;
 mod endpoint;
 mod ffi;
 mod http;
+mod image;
 mod ini;
 mod layout;
 mod markdown;
