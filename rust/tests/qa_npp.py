@@ -5,9 +5,12 @@ Needs build/verify/NppAIChat.dll (C++) and rust/target/release/NppAIChatRust.dll
 """
 import ctypes as c
 from ctypes import wintypes as w
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +25,8 @@ WM_CLOSE, WM_COMMAND, GWLP_HINSTANCE, MF_BYPOSITION = 0x10, 0x111, -6, 0x400
 CHAT, INPUT, SEND, INSERT, STATUS = 1001, 1002, 1003, 1005, 1006
 ENDPOINT, MODEL, APIKEY, SYSPROMPT, TEMPERATURE = 1010, 1011, 1012, 1013, 1014
 BM_CLICK, WM_SETTEXT, WM_GETTEXT, GWL_STYLE, ES_NUMBER, IDOK = 0xF5, 0xC, 0xD, -16, 0x2000, 1
+CLEAR, IMAGE, WM_KEYDOWN, VK_RETURN = 1004, 1007, 0x100, 0x0D
+SCI_GETLENGTH, SCI_GETCHARAT, SCI_SELECTALL = 2006, 2007, 2013
 
 u = c.WinDLL("user32", use_last_error=True)
 k = c.WinDLL("kernel32", use_last_error=True)
@@ -225,12 +230,104 @@ def check_settings(npp):
     print("settings: decimal temperature and multi-line prompt saved; C++ ini untouched")
 
 
+class MockServer:
+    """OpenAI-compatible endpoint; each request takes the next queued reply."""
+
+    def __init__(self):
+        self.requests, self.replies = [], []
+        mock = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                mock.requests.append((self.path, dict(self.headers), json.loads(body)))
+                status, chunks, delay = mock.replies.pop(0)
+                self.send_response(status)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for chunk in chunks:
+                        time.sleep(delay)
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                except OSError:
+                    pass
+
+            def log_message(self, *_):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.endpoint = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+    def reply(self, *texts, status=200, delay=0):
+        chunks = [("data: " + json.dumps({"choices": [{"delta": {"content": t}}]}) + "\n\n").encode() for t in texts]
+        self.replies.append((status, chunks + [b"data: [DONE]\n\n"], delay))
+
+
+def editor_text(npp):
+    view = next(h for h in windows(npp.main) if class_name(h) == "Scintilla" and u.IsWindowVisible(h))
+    length = u.SendMessageW(view, SCI_GETLENGTH, 0, 0)
+    return view, bytes(u.SendMessageW(view, SCI_GETCHARAT, i, 0) & 0xFF for i in range(length)).decode()
+
+
+def send(ids, prompt):
+    set_text(ids[INPUT], prompt)
+    u.PostMessageW(ids[SEND], BM_CLICK, 0, 0)
+
+
+def wait_status(ids, expected):
+    def status():
+        return text(ids[STATUS]) == expected
+    try:
+        until(status)
+    except AssertionError:
+        raise AssertionError(f"status is {text(ids[STATUS])!r}, expected {expected!r}")
+
+
+def check_chat(npp, server):
+    ids = npp.panel("NppAIChatRust")
+    npp.configure(endpoint=server.endpoint, api_key="", system_prompt="be brief", model="m1")
+
+    server.replies.append((401, [b"nope"], 0))
+    send(ids, "first")
+    wait_status(ids, "Request failed.")
+    assert not u.IsWindowEnabled(ids[INSERT]) and u.IsWindowEnabled(ids[SEND])
+    path, headers, payload = server.requests[-1]
+    assert path == "/v1/chat/completions" and "Authorization" not in headers, (path, headers)
+    assert payload["messages"][0] == {"role": "system", "content": "be brief"}
+
+    server.reply("Verified ", "回覆")
+    set_text(ids[INPUT], "second")
+    u.PostMessageW(ids[INPUT], WM_KEYDOWN, VK_RETURN, 0x001C0001)
+    wait_status(ids, "Ready.")
+    assert u.IsWindowEnabled(ids[INSERT]) and text(ids[INPUT]) == ""
+    u.PostMessageW(ids[INSERT], BM_CLICK, 0, 0)
+    until(lambda: editor_text(npp)[1] == "Verified 回覆")
+
+    # A new model applies without restarting, and the selection is sent as context.
+    npp.configure(model="m2")
+    u.SendMessageW(editor_text(npp)[0], SCI_SELECTALL, 0, 0)
+    server.reply("ok")
+    send(ids, "explain")
+    wait_status(ids, "Ready.")
+    payload = server.requests[-1][2]
+    assert payload["model"] == "m2"
+    assert payload["messages"][-1]["content"] == "[Code context]:\n```\nVerified 回覆\n```\n\nexplain"
+    u.PostMessageW(u.GetDlgItem(ids[0], CLEAR), BM_CLICK, 0, 0)
+    wait_status(ids, "Chat cleared.")
+    print("chat: error status, Enter to send, streaming, insert, live settings, selection context, clear")
+
+
 def main():
     build_portable()
+    server = MockServer()
     npp = Notepad()
     try:
         check_skeleton(npp)
         check_settings(npp)
+        check_chat(npp, server)
         npp.close()
         print("Notepad++ closed cleanly")
     finally:
