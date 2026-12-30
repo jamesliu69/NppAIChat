@@ -216,6 +216,7 @@ extern "C" __declspec(dllexport) void beNotified(SCNotification* notifyCode)
         dwd.hIconTab = NULL;
         dwd.pszModuleName = L"NppAIChat.dll";
         SendMessage(nppData._nppHandle, NPPM_DMMREGASDCKDLG, 0, (LPARAM)&dwd);
+        g_chatDlg.Hide();
         break;
     }
 
